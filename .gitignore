@@ -1,20 +1,23 @@
 # Local prompts and planning docs (do not commit)
-Prompt/
-prompt/
+/Prompt/
+/prompt/
 
-# Datasets, checkpoints, and experiment outputs
-data/
-checkpoints/
-outputs/
-logs/
+# Datasets, checkpoints, and experiment outputs (root-anchored so hybridris/data/ is tracked)
+/data/
+/checkpoints/
+/checkpoints_smoke/
+/outputs/
+/logs/
 *.pt
 *.pth
 *.ckpt
 *.safetensors
 
 # Build, packaging, and compiled binaries
-build/
-dist/
+/build/
+/dist/
+third_party/*/build/
+third_party/*/dist/
 *.egg-info/
 .eggs/
 *.so
