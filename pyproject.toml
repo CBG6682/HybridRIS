@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hybridris"
+version = "0.1.0"
+description = "Hardware-Aware Hybrid Referring Image Segmentation with Varlen Gated DeltaNet and Varlen FlashAttention"
+readme = "README.md"
+license = {text = "Apache-2.0"}
+requires-python = ">=3.10"
+authors = [
+    {name = "CBG6682"}
+]
+dynamic = ["dependencies"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"

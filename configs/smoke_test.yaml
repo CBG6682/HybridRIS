@@ -1,0 +1,58 @@
+# Fast end-to-end smoke test & HuggingFace auto-resume verification on mini-subset
+
+seed: 42
+
+hf:
+  repo_id: "CBG6682/HybridRIS"
+  enabled: true
+  upload_checkpoints: true
+  stage1_prefix: "smoke/stage1"
+  stage2_prefix: "smoke/stage2"
+
+data:
+  data_dir: null
+  train_datasets: ["refcoco"]
+  val_dataset: "refcoco"
+  val_split: "val"
+  img_size: 416
+  mask_size: 104
+  max_queries_per_image: 4
+  max_distill_train_samples: 512
+  max_distill_val_samples: 128
+  max_train_images: 64
+  max_val_images: 16
+  distill_batch_size: 64
+  seg_batch_images: 4
+  num_workers: 2
+
+model:
+  clip_model_name: "RN50"
+  clip_pretrained: "openai"
+  freeze_stages: 3
+  freeze_bn: true
+  freeze_token_embedding: true
+  d_model: 512
+  fpn_dim: 256
+  con_dim: 256
+  num_q_heads: 8
+  num_kv_heads: 4
+  text_hidden_dim: 1536
+  decoder_hidden_dim: 1536
+  max_seq_len: 512
+  use_c2_skip: true
+  backend: "kernel"
+
+train:
+  stage1_epochs_initial: 2
+  stage1_epochs_resumed: 3
+  stage1_lr: 5.0e-4
+  stage2_epochs_initial: 2
+  stage2_epochs_resumed: 3
+  backbone_lr: 1.0e-5
+  head_lr: 1.0e-4
+  weight_decay: 0.01
+  grad_accum_steps: 1
+  eval_threshold: 0.5
+  use_amp: true
+  resume_from_last: true
+  checkpoints_dir: "./checkpoints_smoke"

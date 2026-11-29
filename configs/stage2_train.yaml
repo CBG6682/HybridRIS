@@ -1,0 +1,63 @@
+# Stage 2: End-to-End Unified Referring Image Segmentation (RefCOCO + RefCOCO+ + G-Ref)
+
+seed: 42
+
+hf:
+  repo_id: "CBG6682/HybridRIS"
+  enabled: true
+  upload_checkpoints: true
+  stage_prefix: "stage2"
+  stage1_prefix: "stage1"
+
+data:
+  data_dir: null  # Auto-resolves (/tmp/hybridris_data on Kaggle, /content/hybridris_data on Colab)
+  train_datasets: ["refcoco", "refcoco+", "refcocog"]
+  val_dataset: "refcoco"
+  val_split: "val"
+  img_size: 416
+  mask_size: 104
+  grouped: true
+  max_queries_per_image: 8
+  batch_images: 8
+  val_batch_images: 8
+  num_workers: 2
+  max_train_images: null
+  max_val_images: null
+
+model:
+  arch: "hybrid_ris"  # "hybrid_ris" or "baseline_cris"
+  clip_model_name: "RN50"
+  clip_pretrained: "openai"
+  freeze_stages: 3
+  freeze_bn: true
+  freeze_token_embedding: true
+  d_model: 512
+  fpn_dim: 256
+  con_dim: 256
+  num_q_heads: 8
+  num_kv_heads: 4
+  text_hidden_dim: 1536
+  decoder_hidden_dim: 1536
+  max_seq_len: 512
+  use_c2_skip: true
+  backend: "kernel"
+
+loss:
+  lambda_bce: 1.0
+  lambda_dice: 1.0
+  lambda_con: 0.1
+  lambda_inter: 0.0
+  temperature: 0.07
+
+train:
+  epochs: 15
+  backbone_lr: 1.0e-5
+  head_lr: 1.0e-4
+  weight_decay: 0.01
+  warmup_ratio: 0.05
+  grad_accum_steps: 2
+  max_grad_norm: 1.0
+  eval_threshold: 0.5
+  use_amp: true
+  resume_from_last: true
+  checkpoints_dir: "./checkpoints"

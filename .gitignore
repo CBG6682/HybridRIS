@@ -1,0 +1,46 @@
+# Local prompts and planning docs (do not commit)
+Prompt/
+prompt/
+
+# Datasets, checkpoints, and experiment outputs
+data/
+checkpoints/
+outputs/
+logs/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+
+# Build, packaging, and compiled binaries
+build/
+dist/
+*.egg-info/
+.eggs/
+*.so
+*.o
+*.a
+
+# Keep prebuilt wheel directories in vendored CUDA submodules
+!third_party/Varlen-Gated-DeltaNet/wheels/
+!third_party/Varlen-Gated-DeltaNet/wheels/*.whl
+!third_party/Varlen-Attention/wheels/
+!third_party/Varlen-Attention/wheels/*.whl
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.ipynb_checkpoints/
+
+# Profiling, environment, and IDE files
+*.ncu-rep
+.env
+.env.*
+.vscode/
+.idea/
+.DS_Store

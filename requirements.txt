@@ -1,0 +1,15 @@
+torch>=2.0.0
+torchvision>=0.15.0
+open_clip_torch>=2.24.0
+huggingface_hub>=0.23.0
+hf_transfer>=0.1.6
+datasets>=2.18.0
+pycocotools>=2.0.7
+pyyaml>=6.0
+tqdm>=4.66.0
+pillow>=10.0.0
+numpy>=1.24.0
+einops>=0.7.0
+matplotlib>=3.7.0
+ninja
+pytest>=7.4.0

@@ -1,0 +1,41 @@
+# Comprehensive T4 Accuracy, Latency (P50/P95), Throughput, and Peak VRAM Benchmark
+
+seed: 42
+
+hf:
+  repo_id: "CBG6682/HybridRIS"
+  stage2_prefix: "stage2"
+
+data:
+  data_dir: null
+  img_size: 416
+  mask_size: 104
+  batch_images: 8
+  num_workers: 2
+  eval_splits:
+    refcoco: ["val", "testA", "testB"]
+    refcoco+: ["val", "testA", "testB"]
+    refcocog: ["val", "test"]
+
+model:
+  clip_model_name: "RN50"
+  clip_pretrained: "openai"
+  d_model: 512
+  fpn_dim: 256
+  con_dim: 256
+  num_q_heads: 8
+  num_kv_heads: 4
+  text_hidden_dim: 1536
+  decoder_hidden_dim: 1536
+  max_seq_len: 512
+  use_c2_skip: true
+
+benchmark:
+  eval_threshold: 0.5
+  query_counts: [1, 4, 8, 16, 32]
+  min_query_len: 5
+  max_query_len: 40
+  warmup_iters: 10
+  measure_iters: 50
+  models: ["baseline_cris", "hybrid_pytorch_batched", "hybrid_kernel"]
+  output_dir: "./outputs/benchmark"

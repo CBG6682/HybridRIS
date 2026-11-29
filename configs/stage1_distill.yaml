@@ -1,0 +1,48 @@
+# Stage 1: Knowledge Distillation from Frozen CLIP Text Encoder to Hybrid Varlen Text Encoder
+
+seed: 42
+
+hf:
+  repo_id: "CBG6682/HybridRIS"
+  enabled: true
+  upload_checkpoints: true
+  stage_prefix: "stage1"
+
+data:
+  data_dir: null  # Auto-resolves (/tmp/hybridris_data on Kaggle, /content/hybridris_data on Colab)
+  refcoco_datasets: ["refcoco", "refcoco+", "refcocog"]
+  include_captions: true
+  max_train_samples: null
+  max_val_samples: 4096
+  batch_size: 256
+  num_workers: 2
+
+model:
+  clip_model_name: "RN50"
+  clip_pretrained: "openai"
+  d_model: 512
+  embed_dim: 1024
+  num_macro_blocks: 2
+  delta_per_block: 3
+  num_q_heads: 8
+  num_kv_heads: 4
+  hidden_dim: 1536
+  chunk_size: 64
+  conv_size: 4
+  max_seq_len: 512
+  freeze_token_embedding: true
+  backend: "kernel"
+
+loss:
+  lambda_mse: 1.0
+  lambda_cos: 1.0
+
+train:
+  epochs: 10
+  lr: 5.0e-4
+  weight_decay: 0.01
+  warmup_ratio: 0.05
+  max_grad_norm: 1.0
+  use_amp: true
+  resume_from_last: true
+  checkpoints_dir: "./checkpoints"
