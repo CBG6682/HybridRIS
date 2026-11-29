@@ -40,6 +40,9 @@ HybridRIS/
 │   ├── engine/                    # Stage1DistillTrainer, Stage2SegTrainer, Evaluator, HFCheckpointManager
 │   └── utils/                     # packed_ops, config, seed, logging
 ├── scripts/
+│   ├── setup_wheels.py
+│   ├── prepare_data.py
+│   ├── run_smoke_test.py
 │   ├── train_distill.py
 │   ├── train_seg.py
 │   ├── eval.py

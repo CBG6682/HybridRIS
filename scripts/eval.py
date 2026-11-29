@@ -32,6 +32,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--threshold", type=float, default=None)
     parser.add_argument("--fp16", dest="fp16", action="store_true", default=True)
     parser.add_argument("--no-fp16", dest="fp16", action="store_false")
+    parser.add_argument("--skip-if-missing", action="store_true", help="Exit 0 gracefully when no checkpoint exists")
     parser.add_argument("--output-json", type=str, default=None)
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--override", nargs="*", default=[])
@@ -48,6 +49,7 @@ def run_eval(
     max_images: Optional[int] = None,
     threshold: Optional[float] = None,
     fp16: bool = True,
+    skip_if_missing: bool = False,
     output_json: Optional[str] = None,
     device: Optional[str] = None,
 ) -> Dict[str, Dict[str, float]]:
@@ -69,11 +71,6 @@ def run_eval(
     hf_cfg = cfg.get("hf", {})
     bench_cfg = cfg.get("benchmark", {})
 
-    data_dir = Path(data_cfg.get("data_dir") or get_default_data_dir())
-    images_dir = data_dir / "train2014"
-    if not images_dir.is_dir() or not any(images_dir.iterdir()):
-        prepare_all_datasets(data_dir=data_dir, include_captions=False, include_images=True)
-
     ckpt_path = Path(checkpoint) if checkpoint is not None else None
     if ckpt_path is None:
         mgr = HFCheckpointManager(
@@ -84,9 +81,17 @@ def run_eval(
         ckpt_path = mgr.download_checkpoint(hf_cfg.get("stage2_prefix", "stage2"), "best.pt")
 
     if ckpt_path is None or not ckpt_path.is_file():
+        if skip_if_missing:
+            logger.info("No checkpoint found for evaluation; skipping (--skip-if-missing).")
+            return {}
         raise FileNotFoundError(
             "No checkpoint provided or downloaded from HuggingFace Hub (--checkpoint or HF best.pt)."
         )
+
+    data_dir = Path(data_cfg.get("data_dir") or get_default_data_dir())
+    images_dir = data_dir / "train2014"
+    if not images_dir.is_dir() or not any(images_dir.iterdir()):
+        prepare_all_datasets(data_dir=data_dir, include_captions=False, include_images=True)
 
     if arch == "hybrid_ris":
         model = HybridRIS.from_pretrained_clip(
@@ -214,6 +219,7 @@ def main(argv=None) -> None:
         max_images=args.max_images,
         threshold=args.threshold,
         fp16=args.fp16,
+        skip_if_missing=args.skip_if_missing,
         output_json=args.output_json,
         device=args.device,
     )
