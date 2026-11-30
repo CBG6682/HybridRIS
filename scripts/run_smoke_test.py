@@ -267,8 +267,9 @@ def main(argv=None) -> int:
         resume_from_last=True,
         upload_checkpoints=upload,
     ).fit()
-    assert not s1_resumed["skipped"] and s1_resumed["history"][0]["epoch"] == int(s_train["stage1_epochs_resumed"])
-    logger.info("[Smoke 2/3] Stage 1 resumed cleanly at Epoch %d.", s1_resumed["history"][0]["epoch"])
+    assert not s1_resumed["skipped"] and len(s1_resumed["history"]) == int(s_train["stage1_epochs_resumed"])
+    assert s1_resumed["history"][-1]["epoch"] == int(s_train["stage1_epochs_resumed"])
+    logger.info("[Smoke 2/3] Stage 1 resumed cleanly at Epoch %d.", s1_resumed["history"][-1]["epoch"])
 
     seg_model_r = HybridRIS.from_pretrained_clip(
         model_name=clip_name,
@@ -300,8 +301,9 @@ def main(argv=None) -> int:
         resume_from_last=True,
         upload_checkpoints=upload,
     ).fit()
-    assert not s2_resumed["skipped"] and s2_resumed["history"][0]["epoch"] == int(s_train["stage2_epochs_resumed"])
-    logger.info("[Smoke 2/3] Stage 2 resumed cleanly at Epoch %d.", s2_resumed["history"][0]["epoch"])
+    assert not s2_resumed["skipped"] and len(s2_resumed["history"]) == int(s_train["stage2_epochs_resumed"])
+    assert s2_resumed["history"][-1]["epoch"] == int(s_train["stage2_epochs_resumed"])
+    logger.info("[Smoke 2/3] Stage 2 resumed cleanly at Epoch %d.", s2_resumed["history"][-1]["epoch"])
 
     s2_skip = Stage2SegTrainer(
         model=seg_model_r,
