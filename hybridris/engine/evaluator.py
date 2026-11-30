@@ -1,12 +1,12 @@
 """RIS evaluation metrics (oIoU, mIoU, Pr@0.5/0.7/0.9) and evaluation loop."""
 
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import torch
-from tqdm.auto import tqdm
 
 from hybridris.data.refcoco import unletterbox_logits
+from hybridris.utils.logging import get_tqdm
 
 
 def compute_mask_iou(
@@ -126,7 +126,8 @@ def evaluate_ris_model(
     is_hybrid = hasattr(model, "set_backend")
 
     try:
-        pbar = tqdm(dataloader, desc=desc, leave=False)
+        tqdm_fn = get_tqdm()
+        pbar = tqdm_fn(dataloader, desc=desc, leave=False)
         for batch in pbar:
             dev_batch = _move_batch_to_device(batch, dev, img_dtype)
 
@@ -181,8 +182,92 @@ def evaluate_ris_model(
     return meter.compute()
 
 
+def compute_selection_and_mask_decomposition(
+    prob_maps: Sequence[np.ndarray],
+    gt_masks: Sequence[np.ndarray],
+    image_ids: Sequence[int],
+    ann_ids: Sequence[int],
+    token_lengths: Optional[Sequence[int]] = None,
+    threshold: float = 0.5,
+    short_max_len: int = 10,
+) -> Dict[str, Any]:
+    """
+    Decompose RIS predictions into object-selection capability vs conditional mask quality.
+
+    Computes standard RIS metrics alongside PointAcc, multi-object InstSel@1, and
+    Cond-mIoU@0.5 / Cond-Pr@0.7|hit / Cond-Pr@0.9|hit restricted to localized hits.
+    """
+    meter = RISMetricMeter()
+    img_objs: Dict[int, Dict[int, np.ndarray]] = {}
+    for gt_raw, img_id, aid in zip(gt_masks, image_ids, ann_ids):
+        img_k = int(img_id)
+        aid_k = int(aid)
+        if img_k not in img_objs:
+            img_objs[img_k] = {}
+        if aid_k not in img_objs[img_k]:
+            img_objs[img_k][aid_k] = np.asarray(gt_raw) > 0
+
+    point_hits: List[bool] = []
+    inst_hits: List[bool] = []
+    inst_hits_short: List[bool] = []
+    inst_hits_long: List[bool] = []
+    hit_ious: List[float] = []
+
+    for idx, (prob_raw, gt_raw, img_id, aid) in enumerate(zip(prob_maps, gt_masks, image_ids, ann_ids)):
+        prob = np.asarray(prob_raw, dtype=np.float32)
+        gt = np.asarray(gt_raw) > 0
+        pred_bin = prob >= float(threshold)
+        _, _, iou = compute_mask_iou(pred_bin, gt)
+        meter.update_masks(pred_bin, gt)
+
+        flat_idx = int(np.argmax(prob))
+        py, px = divmod(flat_idx, int(prob.shape[1]))
+        point_hits.append(bool(gt[py, px]))
+
+        if iou >= 0.5:
+            hit_ious.append(iou)
+
+        cands = img_objs.get(int(img_id), {})
+        if len(cands) >= 2 and int(aid) in cands:
+            scores = {
+                cid: float(prob[cmask].mean())
+                for cid, cmask in cands.items()
+                if cmask.shape == prob.shape and bool(np.any(cmask))
+            }
+            if len(scores) >= 2 and int(aid) in scores:
+                t_score = scores[int(aid)]
+                is_top = all(t_score > sc for cid, sc in scores.items() if cid != int(aid))
+                inst_hits.append(is_top)
+                if token_lengths is not None:
+                    if int(token_lengths[idx]) <= int(short_max_len):
+                        inst_hits_short.append(is_top)
+                    else:
+                        inst_hits_long.append(is_top)
+
+    stats: Dict[str, Any] = meter.compute()
+    stats["PointAcc"] = 100.0 * sum(point_hits) / float(len(point_hits)) if point_hits else 0.0
+    stats["InstSel@1"] = 100.0 * sum(inst_hits) / float(len(inst_hits)) if inst_hits else 0.0
+    stats["InstSel@1_short"] = (
+        100.0 * sum(inst_hits_short) / float(len(inst_hits_short)) if inst_hits_short else 0.0
+    )
+    stats["InstSel@1_long"] = (
+        100.0 * sum(inst_hits_long) / float(len(inst_hits_long)) if inst_hits_long else 0.0
+    )
+    stats["num_multi_obj_queries"] = len(inst_hits)
+    stats["num_hits_05"] = len(hit_ious)
+    stats["Cond-mIoU@0.5"] = 100.0 * sum(hit_ious) / float(len(hit_ious)) if hit_ious else 0.0
+    stats["Cond-Pr@0.7|hit"] = (
+        100.0 * sum(1 for x in hit_ious if x >= 0.7) / float(len(hit_ious)) if hit_ious else 0.0
+    )
+    stats["Cond-Pr@0.9|hit"] = (
+        100.0 * sum(1 for x in hit_ious if x >= 0.9) / float(len(hit_ious)) if hit_ious else 0.0
+    )
+    return stats
+
+
 __all__ = [
     "compute_mask_iou",
     "RISMetricMeter",
     "evaluate_ris_model",
+    "compute_selection_and_mask_decomposition",
 ]

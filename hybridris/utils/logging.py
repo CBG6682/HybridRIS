@@ -35,14 +35,61 @@ class SecretRedactingFilter(logging.Filter):
         return True
 
 
+class _FlushingStreamHandler(logging.StreamHandler):
+    """StreamHandler that flushes immediately so notebook/Kaggle logs stream live."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        try:
+            self.flush()
+        except Exception:
+            pass
+
+
+def get_tqdm():
+    """Return tqdm.notebook.tqdm inside Jupyter/Kaggle notebook kernels, else tqdm.auto.tqdm."""
+    try:
+        from IPython import get_ipython
+
+        shell = get_ipython()
+        if shell is not None and shell.__class__.__name__ == "ZMQInteractiveShell":
+            import ipywidgets  # noqa: F401
+            from tqdm.notebook import tqdm as notebook_tqdm
+
+            return notebook_tqdm
+    except Exception:
+        pass
+    from tqdm.auto import tqdm as auto_tqdm
+
+    return auto_tqdm
+
+
+def silence_hf_progress_bars() -> None:
+    """Suppress noisy per-file HuggingFace Hub and Datasets progress bars."""
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    try:
+        from huggingface_hub.utils import disable_progress_bars
+
+        disable_progress_bars()
+    except Exception:
+        pass
+    try:
+        import datasets
+
+        datasets.disable_progress_bar()
+        datasets.logging.set_verbosity_error()
+    except Exception:
+        pass
+
+
 def get_logger(name: str = "hybridris", level: int = logging.INFO) -> logging.Logger:
-    """Return an idempotent stdout logger with secret redaction enabled."""
+    """Return an idempotent stdout logger with secret redaction and live flushing."""
     logger = logging.getLogger(name)
     logger.setLevel(level)
     if not any(isinstance(f, SecretRedactingFilter) for f in logger.filters):
         logger.addFilter(SecretRedactingFilter())
     if not logger.handlers:
-        handler = logging.StreamHandler(sys.stdout)
+        handler = _FlushingStreamHandler(sys.stdout)
         handler.setLevel(level)
         handler.addFilter(SecretRedactingFilter())
         formatter = logging.Formatter(
@@ -77,6 +124,8 @@ def get_default_data_dir() -> str:
 __all__ = [
     "redact_secrets",
     "SecretRedactingFilter",
+    "get_tqdm",
+    "silence_hf_progress_bars",
     "get_logger",
     "detect_runtime_env",
     "get_default_data_dir",

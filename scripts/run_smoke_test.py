@@ -1,6 +1,7 @@
 """CLI script for mini-subset smoke training, HF auto-resume verification, and inference plot."""
 
 import argparse
+import gc
 import shutil
 import sys
 from pathlib import Path
@@ -378,8 +379,15 @@ def main(argv=None) -> int:
     plt.savefig(str(out_img), dpi=150)
     plt.close(fig)
     logger.info("[Smoke 3/3] Saved inference visualization to %s", out_img)
+
+    del seg_model_r, seg_model, student_r, student, teacher
+    gc.collect()
+    if dev.type == "cuda":
+        torch.cuda.empty_cache()
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    _rc = main()
+    if _rc:
+        raise SystemExit(_rc)

@@ -35,6 +35,7 @@ def main(argv=None) -> int:
     from hybridris.data.refcoco import CLIPVarlenTokenizer, RefCOCODataset
 
     data_dir = args.data_dir or get_default_data_dir()
+    logger.info("[Data 1/2] Preparing filtered datasets in %s...", data_dir)
     summary = prepare_all_datasets(
         data_dir=data_dir,
         include_captions=not args.no_captions,
@@ -47,6 +48,7 @@ def main(argv=None) -> int:
     logger.info("Dataset summary: %s", summary)
 
     if not args.no_images and summary.get("images_dir"):
+        logger.info("[Data 2/2] Running DataLoader sanity check...")
         tok = CLIPVarlenTokenizer("RN50")
         sanity_ds = RefCOCODataset(
             images_dir=Path(summary["images_dir"]),
@@ -72,4 +74,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    _rc = main()
+    if _rc:
+        raise SystemExit(_rc)

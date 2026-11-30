@@ -7,7 +7,13 @@ import zipfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Union
 
-from hybridris.utils.logging import get_default_data_dir, get_logger, redact_secrets
+from hybridris.utils.logging import (
+    get_default_data_dir,
+    get_logger,
+    get_tqdm,
+    redact_secrets,
+    silence_hf_progress_bars,
+)
 
 logger = get_logger(__name__)
 
@@ -104,6 +110,7 @@ def load_refcoco_hf_split(
     """Load a RefCOCO family split from HuggingFace Parquet repositories."""
     from datasets import load_dataset
 
+    silence_hf_progress_bars()
     ds_key = normalize_dataset_name(dataset_name)
     canon_split = normalize_split_name(ds_key, split)
     hf_split = HF_SPLIT_MAP[ds_key][canon_split]
@@ -259,6 +266,7 @@ def _try_download_filtered_metadata_from_hf(
     token: Optional[str],
 ) -> bool:
     """Try downloading pre-filtered Parquet dataset cache from HuggingFace Hub."""
+    silence_hf_progress_bars()
     try:
         from huggingface_hub import hf_hub_download
 
@@ -305,6 +313,7 @@ def _upload_filtered_metadata_to_hf(
     token: Optional[str],
 ) -> bool:
     """Upload compressed Parquet files and manifest.json to HuggingFace Hub."""
+    silence_hf_progress_bars()
     if not token:
         logger.info("HF_TOKEN unavailable; skipping upload of filtered Parquet dataset.")
         return False
@@ -512,6 +521,8 @@ def prepare_coco_captions(
     """Download annotations_trainval2014.zip from HF and extract captions_train2014.json."""
     from huggingface_hub import hf_hub_download
 
+    silence_hf_progress_bars()
+
     base_dir = Path(data_dir)
     target_json = base_dir / "annotations" / "captions_train2014.json"
     if target_json.is_file():
@@ -554,7 +565,9 @@ def _try_download_images_from_hf_parquet(
     """Try restoring filtered COCO images from Parquet shards cached on HuggingFace Hub."""
     import pyarrow.parquet as pq
     from huggingface_hub import hf_hub_download
-    from tqdm.auto import tqdm
+
+    silence_hf_progress_bars()
+    tqdm = get_tqdm()
 
     tmp_dir = images_dir.parent / "_tmp_dl_img_shards"
     shard_cache = tmp_dir / "hf_cache"
@@ -619,13 +632,15 @@ def _upload_images_as_parquet_shards(
     shard_size: int = DEFAULT_IMAGE_SHARD_SIZE,
 ) -> bool:
     """Stream filtered COCO JPEGs into ZSTD Parquet shards and upload to HuggingFace Hub."""
+    silence_hf_progress_bars()
     if not token:
         logger.info("HF_TOKEN unavailable; skipping upload of filtered image Parquet shards.")
         return False
 
     import pyarrow as pa
     from huggingface_hub import HfApi
-    from tqdm.auto import tqdm
+
+    tqdm = get_tqdm()
 
     sorted_files = sorted(fn for fn in target_set if (images_dir / fn).is_file())
     if not sorted_files:
@@ -706,7 +721,9 @@ def prepare_coco_images(
     Removes temporary archives immediately after extraction to preserve disk space.
     """
     from huggingface_hub import hf_hub_download
-    from tqdm.auto import tqdm
+
+    silence_hf_progress_bars()
+    tqdm = get_tqdm()
 
     base_dir = Path(data_dir)
     images_dir = base_dir / "train2014"
@@ -798,6 +815,7 @@ def prepare_all_datasets(
         "refcoco+",
         "refcocog",
     }
+    logger.info("Synchronizing filtered metadata cache for %s...", list(datasets_list))
     fc_dir = build_filtered_metadata_cache(
         data_dir=root,
         datasets_list=datasets_list,
@@ -807,6 +825,7 @@ def prepare_all_datasets(
         cache_dir=cache_dir,
     )
     eval_ids = load_filtered_eval_ids_parquet(fc_dir)
+    logger.info("Metadata cache ready at %s (%d eval image_ids).", fc_dir, len(eval_ids))
 
     captions_path: Optional[Path] = root / "annotations" / "captions_train2014.json"
     if not captions_path.is_file():
@@ -819,6 +838,7 @@ def prepare_all_datasets(
             cache_dir=cache_dir,
             filtered_cache_dir=fc_dir,
         )
+        logger.info("Synchronizing %d required COCO images into %s...", len(req_files), root / "train2014")
         images_dir = prepare_coco_images(
             root,
             required_filenames=req_files,

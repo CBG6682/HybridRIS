@@ -6,7 +6,9 @@ from hybridris.utils.logging import (
     detect_runtime_env,
     get_default_data_dir,
     get_logger,
+    get_tqdm,
     redact_secrets,
+    silence_hf_progress_bars,
 )
 from hybridris.utils.seed import capture_rng_states, restore_rng_states, seed_everything
 
@@ -18,6 +20,8 @@ __all__ = [
     "detect_runtime_env",
     "get_default_data_dir",
     "get_logger",
+    "get_tqdm",
+    "silence_hf_progress_bars",
     "redact_secrets",
     "SecretRedactingFilter",
     "seed_everything",

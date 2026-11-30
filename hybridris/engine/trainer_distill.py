@@ -1,16 +1,18 @@
 """Stage 1 trainer for distilling CLIP Teacher Text Encoder into HybridVarlenTextEncoder."""
 
+import json
 import math
+import os
 import time
-from typing import Any, Dict, Optional, Union
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Union
 
 import torch
 import torch.nn as nn
-from tqdm.auto import tqdm
 
 from hybridris.engine.hf_checkpoint import HFCheckpointManager
 from hybridris.losses.distill_loss import DistillLoss
-from hybridris.utils.logging import get_logger
+from hybridris.utils.logging import get_logger, get_tqdm
 from hybridris.utils.seed import capture_rng_states, restore_rng_states
 
 logger = get_logger(__name__)
@@ -68,6 +70,8 @@ class Stage1DistillTrainer:
         use_amp: bool = True,
         resume_from_last: bool = True,
         upload_checkpoints: bool = True,
+        log_interval: Optional[int] = None,
+        history_path: Optional[Union[str, Path]] = None,
     ) -> None:
         self.device = torch.device(device)
         self.student = student.to(self.device)
@@ -83,6 +87,8 @@ class Stage1DistillTrainer:
         self.amp_enabled = bool(use_amp and self.device.type == "cuda")
         self.resume_from_last = bool(resume_from_last)
         self.upload_checkpoints = bool(upload_checkpoints)
+        self.log_interval = log_interval
+        self.history_path = Path(history_path) if history_path is not None else None
 
         self.criterion = DistillLoss(lambda_mse=lambda_mse, lambda_cos=lambda_cos)
         trainable = [p for p in self.student.parameters() if p.requires_grad]
@@ -127,6 +133,19 @@ class Stage1DistillTrainer:
                 t_sent_teacher=t_out["t_sent"],
             )
 
+    def _write_history(self, history: List[Dict[str, Any]]) -> None:
+        if self.history_path is not None:
+            self.history_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.history_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(history, indent=2), encoding="utf-8")
+            os.replace(tmp, self.history_path)
+        self.ckpt_manager.save_json(
+            self.stage_prefix,
+            "history.json",
+            history,
+            upload=self.upload_checkpoints,
+        )
+
     def _train_epoch(self, epoch: int) -> Dict[str, float]:
         self.student.train()
         total_loss = 0.0
@@ -134,8 +153,14 @@ class Stage1DistillTrainer:
         total_cos = 0.0
         total_sim = 0.0
         steps = 0
+        num_steps = max(1, len(self.train_loader))
+        eff_log_interval = (
+            max(1, num_steps // 10) if self.log_interval is None else max(1, int(self.log_interval))
+        )
+        epoch_t0 = time.perf_counter()
 
-        pbar = tqdm(
+        tqdm_fn = get_tqdm()
+        pbar = tqdm_fn(
             self.train_loader,
             desc=f"Stage1 Epoch {epoch + 1}/{self.epochs} [Train]",
         )
@@ -176,6 +201,27 @@ class Stage1DistillTrainer:
                 tok_s=f"{toks / dt:.0f}",
             )
 
+            if steps == 1 or steps % eff_log_interval == 0 or steps == num_steps:
+                elapsed = time.perf_counter() - epoch_t0
+                eta = (elapsed / steps) * max(0, num_steps - steps)
+                pct = 100.0 * float(steps) / float(num_steps)
+                logger.info(
+                    "Stage1 Ep %d/%d | step %d/%d (%.1f%%) | loss=%.4f mse=%.4f cos=%.4f sim=%.4f lr=%.2e tok/s=%.0f | elapsed=%.0fs eta=%.0fs",
+                    epoch + 1,
+                    self.epochs,
+                    steps,
+                    num_steps,
+                    pct,
+                    total_loss / steps,
+                    total_mse / steps,
+                    total_cos / steps,
+                    total_sim / steps,
+                    cur_lr,
+                    toks / dt,
+                    elapsed,
+                    eta,
+                )
+
         denom = max(1, steps)
         return {
             "loss": total_loss / denom,
@@ -193,7 +239,8 @@ class Stage1DistillTrainer:
         total_sim = 0.0
         steps = 0
 
-        pbar = tqdm(
+        tqdm_fn = get_tqdm()
+        pbar = tqdm_fn(
             self.val_loader,
             desc=f"Stage1 Epoch {epoch + 1}/{self.epochs} [Val]",
             leave=False,
@@ -223,6 +270,20 @@ class Stage1DistillTrainer:
         start_epoch = 0
         global_step = 0
         best_metric = float("inf")
+        history: List[Dict[str, Any]] = []
+
+        trainable_cnt = sum(p.numel() for p in self.student.parameters() if p.requires_grad)
+        logger.info(
+            "Stage 1 fit start: prefix=%s epochs=%d steps/epoch=%d device=%s amp=%s backend=%s trainable=%d resume=%s",
+            self.stage_prefix,
+            self.epochs,
+            len(self.train_loader),
+            self.device,
+            self.amp_enabled,
+            getattr(self.student, "backend", "N/A"),
+            trainable_cnt,
+            self.resume_from_last,
+        )
 
         resume_ckpt = self.ckpt_manager.load_last_for_resume(
             self.stage_prefix,
@@ -239,6 +300,7 @@ class Stage1DistillTrainer:
             start_epoch = int(resume_ckpt.get("epoch", 0))
             global_step = int(resume_ckpt.get("global_step", 0))
             best_metric = float(resume_ckpt.get("best_metric", best_metric))
+            history = list(resume_ckpt.get("history", []))
             if "rng_states" in resume_ckpt:
                 restore_rng_states(resume_ckpt["rng_states"])
 
@@ -249,14 +311,15 @@ class Stage1DistillTrainer:
                 start_epoch,
                 self.epochs,
             )
+            if history:
+                self._write_history(history)
             return {
                 "skipped": True,
                 "epochs_completed": start_epoch,
                 "best_metric": best_metric,
-                "history": [],
+                "history": history,
             }
 
-        history = []
         for epoch in range(start_epoch, self.epochs):
             train_stats = self._train_epoch(epoch)
             global_step += len(self.train_loader)
@@ -267,6 +330,7 @@ class Stage1DistillTrainer:
             if is_best:
                 best_metric = monitored
 
+            history.append({"epoch": epoch + 1, "train": train_stats, "val": val_stats})
             state = {
                 "stage": self.stage_prefix,
                 "epoch": epoch + 1,
@@ -279,6 +343,7 @@ class Stage1DistillTrainer:
                 "rng_states": capture_rng_states(),
                 "train_stats": train_stats,
                 "val_stats": val_stats,
+                "history": history,
             }
 
             self.ckpt_manager.save_checkpoint(
@@ -300,8 +365,8 @@ class Stage1DistillTrainer:
                     },
                     upload=self.upload_checkpoints,
                 )
+            self._write_history(history)
 
-            history.append({"epoch": epoch + 1, "train": train_stats, "val": val_stats})
             logger.info(
                 "Stage1 Epoch %d/%d | train_loss=%.4f sim=%.4f | val=%s | best=%.4f",
                 epoch + 1,

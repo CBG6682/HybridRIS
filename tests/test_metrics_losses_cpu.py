@@ -17,7 +17,12 @@ from torch.utils.data import DataLoader
 from hybridris.data.coco_captions import DistillTextDataset
 from hybridris.data.collate import VarlenRISCollator, VarlenTextCollator
 from hybridris.data.refcoco import CLIPVarlenTokenizer, RefCOCODataset
-from hybridris.engine.evaluator import RISMetricMeter, compute_mask_iou, evaluate_ris_model
+from hybridris.engine.evaluator import (
+    RISMetricMeter,
+    compute_mask_iou,
+    compute_selection_and_mask_decomposition,
+    evaluate_ris_model,
+)
 from hybridris.engine.hf_checkpoint import HFCheckpointManager, get_runtime_env_tag, resolve_hf_token
 from hybridris.engine.trainer_distill import Stage1DistillTrainer
 from hybridris.engine.trainer_seg import Stage2SegTrainer
@@ -287,8 +292,8 @@ def test_stage1_and_stage2_local_resume_fallback_and_skip(monkeypatch) -> None:
             upload_checkpoints=False,
         )
         res2 = s1_t2.fit()
-        assert not res2["skipped"] and len(res2["history"]) == 1
-        assert res2["history"][0]["epoch"] == 2
+        assert not res2["skipped"] and len(res2["history"]) == 2
+        assert res2["history"][-1]["epoch"] == 2
 
         # Stage 2: load Stage 1 best.pt automatically and train 1 epoch -> resume to epoch 2.
         img_a = Image.new("RGB", (64, 64), color=(10, 20, 30))
@@ -379,9 +384,112 @@ def test_stage1_and_stage2_local_resume_fallback_and_skip(monkeypatch) -> None:
             upload_checkpoints=False,
         )
         s2_res2 = s2_t2.fit()
-        assert not s2_res2["skipped"] and len(s2_res2["history"]) == 1
-        assert s2_res2["history"][0]["epoch"] == 2
+        assert not s2_res2["skipped"] and len(s2_res2["history"]) == 2
+        assert s2_res2["history"][-1]["epoch"] == 2
 
         eval_stats = evaluate_ris_model(seg_model, ris_loader, device="cpu", desc="Test Eval")
         assert eval_stats["num_samples"] == 3
         assert 0.0 <= eval_stats["oIoU"] <= 100.0
+
+
+def test_selection_vs_mask_decomposition_and_history_json() -> None:
+    """Verify selection/mask metric decomposition, cumulative history JSON, and tokenizer pickling."""
+    import json
+    import pickle
+
+    # 1. Multi-object decomposition: 1 image (img_id=1) with 2 distinct GT objects (ann 10 and 20).
+    gt_left = np.zeros((10, 10), dtype=np.uint8)
+    gt_left[:, :4] = 1
+    gt_right = np.zeros((10, 10), dtype=np.uint8)
+    gt_right[:, 6:] = 1
+
+    # Query 0 (short, len=6): correctly selects left object (IoU = 1.0 -> hit, Pr@0.9 pass).
+    prob0 = np.full((10, 10), 0.1, dtype=np.float32)
+    prob0[:, :4] = 0.9
+    # Query 1 (long, len=15): wrong object selected (peaks on left instead of right).
+    prob1 = np.full((10, 10), 0.1, dtype=np.float32)
+    prob1[:, :4] = 0.85
+
+    dec = compute_selection_and_mask_decomposition(
+        prob_maps=[prob0, prob1],
+        gt_masks=[gt_left, gt_right],
+        image_ids=[1, 1],
+        ann_ids=[10, 20],
+        token_lengths=[6, 15],
+        threshold=0.5,
+    )
+    assert dec["num_samples"] == 2
+    assert dec["num_multi_obj_queries"] == 2
+    assert dec["PointAcc"] == pytest.approx(50.0)
+    assert dec["InstSel@1"] == pytest.approx(50.0)
+    assert dec["InstSel@1_short"] == pytest.approx(100.0)
+    assert dec["InstSel@1_long"] == pytest.approx(0.0)
+    assert dec["num_hits_05"] == 1
+    assert dec["Cond-mIoU@0.5"] == pytest.approx(100.0)
+    assert dec["Cond-Pr@0.7|hit"] == pytest.approx(100.0)
+    assert dec["Cond-Pr@0.9|hit"] == pytest.approx(100.0)
+
+    # 2. Tokenizer pickling roundtrip (required for multiprocessing_context='spawn').
+    tok = CLIPVarlenTokenizer(tokenize_fn=_mock_tokenize, eos_token_id=255)
+    raw = pickle.dumps(tok)
+    tok2 = pickle.loads(raw)
+    assert torch.equal(tok.encode_varlen("red car"), tok2.encode_varlen("red car"))
+
+    # 3. Cumulative history_path JSON persistence across resume.
+    clip_stub = _TinyCLIPStub(vocab_size=256, d_model=128, embed_dim=128, n_ctx=32)
+    teacher = CLIPTeacherTextEncoder(clip_stub)
+    student = HybridVarlenTextEncoder(
+        vocab_size=256,
+        d_model=128,
+        embed_dim=128,
+        num_macro_blocks=1,
+        delta_per_block=1,
+        num_q_heads=2,
+        num_kv_heads=1,
+        hidden_dim=256,
+        chunk_size=16,
+        conv_size=4,
+        max_seq_len=32,
+        backend="pytorch_varlen",
+        freeze_token_embedding=True,
+    )
+    text_ds = DistillTextDataset(tokenizer=tok, texts=["a cat", "a dog"], seed=42)
+    text_loader = DataLoader(text_ds, batch_size=2, shuffle=False, collate_fn=VarlenTextCollator())
+
+    with tempfile.TemporaryDirectory() as tmp:
+        hist_file = Path(tmp) / "history" / "s1.json"
+        mgr = HFCheckpointManager(local_dir=tmp, enabled=False)
+        Stage1DistillTrainer(
+            student=student,
+            teacher=teacher,
+            train_loader=text_loader,
+            val_loader=text_loader,
+            ckpt_manager=mgr,
+            stage_prefix="s1_test",
+            device="cpu",
+            epochs=1,
+            use_amp=False,
+            resume_from_last=False,
+            upload_checkpoints=False,
+            log_interval=1,
+            history_path=hist_file,
+        ).fit()
+        Stage1DistillTrainer(
+            student=student,
+            teacher=teacher,
+            train_loader=text_loader,
+            val_loader=text_loader,
+            ckpt_manager=mgr,
+            stage_prefix="s1_test",
+            device="cpu",
+            epochs=2,
+            use_amp=False,
+            resume_from_last=True,
+            upload_checkpoints=False,
+            log_interval=1,
+            history_path=hist_file,
+        ).fit()
+        loaded_hist = json.loads(hist_file.read_text(encoding="utf-8"))
+        assert [h["epoch"] for h in loaded_hist] == [1, 2]
+        hf_hist = mgr.local_path("s1_test", "history.json")
+        assert hf_hist.is_file() and len(json.loads(hf_hist.read_text(encoding="utf-8"))) == 2

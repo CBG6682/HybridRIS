@@ -1,5 +1,6 @@
 """HuggingFace Hub checkpoint, auto-resume, and wheel cache manager."""
 
+import json
 import os
 import shutil
 import sys
@@ -292,6 +293,61 @@ class HFCheckpointManager:
         except Exception as exc:
             logger.warning("Failed to upload wheels for %s: %s", tag, redact_secrets(str(exc)))
         return uploaded
+
+    def save_json(
+        self,
+        stage_prefix: str,
+        filename: str,
+        payload: Any,
+        upload: bool = True,
+    ) -> Path:
+        """Atomically save a JSON artifact locally and optionally upload to HuggingFace Hub."""
+        target_path = self.local_path(stage_prefix, filename)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
+        tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp_path, target_path)
+
+        if upload and self.enabled and self.token:
+            remote = self.remote_path(stage_prefix, filename)
+            self.upload_asset(target_path, remote)
+        return target_path
+
+    def download_file(
+        self,
+        stage_prefix: str,
+        filename: str,
+        force_download: bool = False,
+    ) -> Optional[Path]:
+        """Download an arbitrary file under checkpoints/{stage_prefix}/{filename} from HuggingFace."""
+        return self.download_checkpoint(
+            stage_prefix=stage_prefix,
+            filename=filename,
+            force_download=force_download,
+        )
+
+    def upload_asset(self, local_path: Union[str, Path], remote_path: str) -> bool:
+        """Upload a local file (figure PNG, JSON report, etc.) to an arbitrary HF repo path."""
+        src = Path(local_path)
+        if not src.is_file() or not self.enabled or not self.token:
+            return False
+        try:
+            from huggingface_hub import HfApi
+
+            self.ensure_repo()
+            clean_remote = remote_path.lstrip("/")
+            HfApi(token=self.token).upload_file(
+                path_or_fileobj=str(src),
+                path_in_repo=clean_remote,
+                repo_id=self.repo_id,
+                repo_type="model",
+                commit_message=f"Upload asset {clean_remote}",
+            )
+            logger.info("Uploaded asset to hf://%s/%s", self.repo_id, clean_remote)
+            return True
+        except Exception as exc:
+            logger.warning("Asset upload failed (%s): %s", src.name, redact_secrets(str(exc)))
+            return False
 
 
 __all__ = [

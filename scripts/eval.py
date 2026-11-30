@@ -1,6 +1,7 @@
 """CLI evaluation script computing oIoU, mIoU, and Pr@0.5/0.7/0.9 across RefCOCO splits."""
 
 import argparse
+import gc
 import json
 import sys
 from pathlib import Path
@@ -169,14 +170,18 @@ def run_eval(
                 return_orig_masks=True,
                 max_samples=max_images,
             )
-            loader = DataLoader(
-                ds,
-                batch_size=int(data_cfg.get("batch_images", 8)),
-                shuffle=False,
-                num_workers=int(data_cfg.get("num_workers", 2)),
-                pin_memory=(dev.type == "cuda"),
-                collate_fn=collator,
-            )
+            eval_num_workers = int(data_cfg.get("num_workers", 2))
+            eval_loader_kw: Dict[str, Any] = {
+                "batch_size": int(data_cfg.get("batch_images", 8)),
+                "shuffle": False,
+                "num_workers": eval_num_workers,
+                "pin_memory": (dev.type == "cuda"),
+                "collate_fn": collator,
+            }
+            if eval_num_workers > 0:
+                eval_loader_kw["multiprocessing_context"] = "spawn"
+                eval_loader_kw["persistent_workers"] = True
+            loader = DataLoader(ds, **eval_loader_kw)
             metrics = evaluate_ris_model(
                 model=model,
                 dataloader=loader,
@@ -199,6 +204,10 @@ def run_eval(
         out_path.write_text(json.dumps(results, indent=2), encoding="utf-8")
         logger.info("Saved evaluation JSON to %s", out_path)
 
+    del model
+    gc.collect()
+    if dev.type == "cuda":
+        torch.cuda.empty_cache()
     return results
 
 

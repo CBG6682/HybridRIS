@@ -1,6 +1,7 @@
 """CLI script for Stage 2 End-to-End Referring Image Segmentation training."""
 
 import argparse
+import gc
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -40,6 +41,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume", dest="resume", action="store_true", default=None)
     parser.add_argument("--no-resume", dest="resume", action="store_false")
     parser.add_argument("--no-upload", action="store_true")
+    parser.add_argument("--history-json", type=str, default=None)
+    parser.add_argument("--log-interval", type=int, default=None)
     parser.add_argument("--override", nargs="*", default=[])
     return parser
 
@@ -48,6 +51,8 @@ def run_train_seg(
     cfg: Dict[str, Any],
     device: Optional[str] = None,
     stage1_ckpt: Optional[str] = None,
+    history_json: Optional[str] = None,
+    log_interval: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Execute Stage 2 end-to-end segmentation training."""
     import torch
@@ -75,6 +80,7 @@ def run_train_seg(
     images_dir = data_dir / "train2014"
     hf_repo_id = hf_cfg.get("repo_id", "CBG6682/HybridRIS")
     push_to_hf = bool(hf_cfg.get("upload_checkpoints", True))
+    logger.info("[Stage2 1/4] Verifying dataset cache & images in %s...", data_dir)
     if not images_dir.is_dir() or not any(images_dir.iterdir()):
         prepare_all_datasets(
             data_dir=data_dir,
@@ -89,6 +95,7 @@ def run_train_seg(
         hf_repo_id=hf_repo_id,
         push_to_hf=push_to_hf,
     )
+    logger.info("[Stage2 2/4] Loading RefCOCO/+/g train & val datasets...")
     tok = CLIPVarlenTokenizer(model_name=model_cfg.get("clip_model_name", "RN50"))
 
     train_ds = RefCOCODataset(
@@ -130,22 +137,28 @@ def run_train_seg(
 
     num_workers = int(data_cfg.get("num_workers", 2))
     pin_mem = dev_str.startswith("cuda")
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=int(data_cfg.get("batch_images", 8)),
-        shuffle=True,
-        num_workers=num_workers,
-        pin_memory=pin_mem,
-        collate_fn=collator,
+    loader_kw: Dict[str, Any] = {
+        "num_workers": num_workers,
+        "pin_memory": pin_mem,
+        "collate_fn": collator,
+    }
+    if num_workers > 0:
+        loader_kw["multiprocessing_context"] = "spawn"
+        loader_kw["persistent_workers"] = True
+
+    train_bs = int(data_cfg.get("batch_images", 8))
+    val_bs = int(data_cfg.get("val_batch_images", data_cfg.get("batch_images", 8)))
+    train_loader = DataLoader(train_ds, batch_size=train_bs, shuffle=True, **loader_kw)
+    val_loader = DataLoader(val_ds, batch_size=val_bs, shuffle=False, **loader_kw)
+    logger.info(
+        "[Stage2 2/4] Datasets ready: train_imgs=%d (%d steps/epoch, bs=%d, workers=%d) | val_imgs=%d",
+        len(train_ds),
+        len(train_loader),
+        train_bs,
+        num_workers,
+        len(val_ds),
     )
-    val_loader = DataLoader(
-        val_ds,
-        batch_size=int(data_cfg.get("val_batch_images", data_cfg.get("batch_images", 8))),
-        shuffle=False,
-        num_workers=num_workers,
-        pin_memory=pin_mem,
-        collate_fn=collator,
-    )
+    logger.info("[Stage2 3/4] Building %s model (backend=%s)...", arch, backend)
 
     if arch == "hybrid_ris":
         model = HybridRIS.from_pretrained_clip(
@@ -183,12 +196,15 @@ def run_train_seg(
         local_dir=train_cfg.get("checkpoints_dir", "./checkpoints"),
         enabled=bool(hf_cfg.get("enabled", True)),
     )
+    stage_prefix = hf_cfg.get("stage_prefix", "stage2")
+    eff_history_path = history_json or f"outputs/history/{stage_prefix.replace('/', '_')}_history.json"
+    logger.info("[Stage2 4/4] Starting Stage 2 trainer (history=%s)...", eff_history_path)
     trainer = Stage2SegTrainer(
         model=model,
         train_loader=train_loader,
         val_loader=val_loader,
         ckpt_manager=ckpt_mgr,
-        stage_prefix=hf_cfg.get("stage_prefix", "stage2"),
+        stage_prefix=stage_prefix,
         stage1_prefix=stage1_prefix,
         stage1_ckpt_path=stage1_ckpt,
         device=dev_str,
@@ -208,13 +224,21 @@ def run_train_seg(
         use_amp=bool(train_cfg.get("use_amp", True)),
         resume_from_last=bool(train_cfg.get("resume_from_last", True)),
         upload_checkpoints=bool(hf_cfg.get("upload_checkpoints", True)),
+        log_interval=log_interval,
+        history_path=eff_history_path,
     )
-    result = trainer.fit()
-    logger.info("Stage 2 completed: %s", result)
-    return result
+    try:
+        result = trainer.fit()
+        logger.info("Stage 2 completed: skipped=%s epochs=%s best=%.4f", result.get("skipped"), result.get("epochs_completed"), result.get("best_metric"))
+        return result
+    finally:
+        del trainer, model
+        gc.collect()
+        if dev_str.startswith("cuda") and torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
 
-def main(argv=None) -> None:
+def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     overrides = parse_cli_overrides(args.override) if args.override else {}
@@ -255,8 +279,17 @@ def main(argv=None) -> None:
     if args.no_upload:
         cfg["hf"]["upload_checkpoints"] = False
 
-    run_train_seg(cfg, device=args.device, stage1_ckpt=args.stage1_ckpt)
+    run_train_seg(
+        cfg,
+        device=args.device,
+        stage1_ckpt=args.stage1_ckpt,
+        history_json=args.history_json,
+        log_interval=args.log_interval,
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    _rc = main()
+    if _rc:
+        raise SystemExit(_rc)

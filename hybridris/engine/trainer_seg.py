@@ -1,18 +1,20 @@
 """Stage 2 End-to-End Referring Image Segmentation Trainer with HF auto-resume."""
 
+import json
 import math
+import os
+import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 import torch
 import torch.nn as nn
-from tqdm.auto import tqdm
 
 from hybridris.engine.evaluator import evaluate_ris_model
 from hybridris.engine.hf_checkpoint import HFCheckpointManager
 from hybridris.engine.trainer_distill import _make_grad_scaler, build_cosine_warmup_scheduler
 from hybridris.losses.seg_loss import RISSegmentationLoss
-from hybridris.utils.logging import get_logger
+from hybridris.utils.logging import get_logger, get_tqdm
 from hybridris.utils.seed import capture_rng_states, restore_rng_states
 
 logger = get_logger(__name__)
@@ -47,6 +49,8 @@ class Stage2SegTrainer:
         use_amp: bool = True,
         resume_from_last: bool = True,
         upload_checkpoints: bool = True,
+        log_interval: Optional[int] = None,
+        history_path: Optional[Union[str, Path]] = None,
     ) -> None:
         self.device = torch.device(device)
         self.model = model.to(self.device)
@@ -64,6 +68,8 @@ class Stage2SegTrainer:
         self.amp_enabled = bool(use_amp and self.device.type == "cuda")
         self.resume_from_last = bool(resume_from_last)
         self.upload_checkpoints = bool(upload_checkpoints)
+        self.log_interval = log_interval
+        self.history_path = Path(history_path) if history_path is not None else None
 
         self.criterion = RISSegmentationLoss(
             lambda_bce=lambda_bce,
@@ -157,6 +163,19 @@ class Stage2SegTrainer:
                 queries_per_image=batch.get("queries_per_image") if self._is_hybrid else None,
             )
 
+    def _write_history(self, history: List[Dict[str, Any]]) -> None:
+        if self.history_path is not None:
+            self.history_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.history_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(history, indent=2), encoding="utf-8")
+            os.replace(tmp, self.history_path)
+        self.ckpt_manager.save_json(
+            self.stage_prefix,
+            "history.json",
+            history,
+            upload=self.upload_checkpoints,
+        )
+
     def _train_epoch(self, epoch: int) -> Dict[str, float]:
         self.model.train()
         if self.device.type == "cuda":
@@ -167,11 +186,16 @@ class Stage2SegTrainer:
         total_dice = 0.0
         total_con = 0.0
         steps = 0
-        num_batches = len(self.train_loader)
+        num_batches = max(1, len(self.train_loader))
+        eff_log_interval = (
+            max(1, num_batches // 10) if self.log_interval is None else max(1, int(self.log_interval))
+        )
+        epoch_t0 = time.perf_counter()
         trainable = [p for p in self.model.parameters() if p.requires_grad]
 
         self.optimizer.zero_grad(set_to_none=True)
-        pbar = tqdm(
+        tqdm_fn = get_tqdm()
+        pbar = tqdm_fn(
             self.train_loader,
             desc=f"Stage2 Epoch {epoch + 1}/{self.epochs} [Train]",
         )
@@ -215,6 +239,27 @@ class Stage2SegTrainer:
                 vram_mb=f"{vram_mb:.0f}",
             )
 
+            if steps == 1 or steps % eff_log_interval == 0 or steps == num_batches:
+                elapsed = time.perf_counter() - epoch_t0
+                eta = (elapsed / steps) * max(0, num_batches - steps)
+                pct = 100.0 * float(steps) / float(num_batches)
+                logger.info(
+                    "Stage2 Ep %d/%d | step %d/%d (%.1f%%) | loss=%.4f bce=%.4f dice=%.4f con=%.4f lr=%.2e vram=%.0fMB | elapsed=%.0fs eta=%.0fs",
+                    epoch + 1,
+                    self.epochs,
+                    steps,
+                    num_batches,
+                    pct,
+                    total_loss / steps,
+                    total_bce / steps,
+                    total_dice / steps,
+                    total_con / steps,
+                    cur_lr,
+                    vram_mb,
+                    elapsed,
+                    eta,
+                )
+
         denom = max(1, steps)
         return {
             "loss": total_loss / denom,
@@ -227,6 +272,20 @@ class Stage2SegTrainer:
         """Run Stage 2 training with automatic last.pt resume and best/last checkpointing."""
         start_epoch = 0
         best_metric = float("-inf")
+        history: List[Dict[str, Any]] = []
+
+        trainable_cnt = sum(p.numel() for p in self.model.parameters() if p.requires_grad)
+        logger.info(
+            "Stage 2 fit start: prefix=%s epochs=%d steps/epoch=%d device=%s amp=%s backend=%s trainable=%d resume=%s",
+            self.stage_prefix,
+            self.epochs,
+            len(self.train_loader),
+            self.device,
+            self.amp_enabled,
+            getattr(self.model, "backend", "N/A"),
+            trainable_cnt,
+            self.resume_from_last,
+        )
 
         resume_ckpt = self.ckpt_manager.load_last_for_resume(
             self.stage_prefix,
@@ -242,6 +301,7 @@ class Stage2SegTrainer:
                 self.scaler.load_state_dict(resume_ckpt["scaler_state_dict"])
             start_epoch = int(resume_ckpt.get("epoch", 0))
             best_metric = float(resume_ckpt.get("best_metric", best_metric))
+            history = list(resume_ckpt.get("history", []))
             if "rng_states" in resume_ckpt:
                 restore_rng_states(resume_ckpt["rng_states"])
         else:
@@ -254,14 +314,15 @@ class Stage2SegTrainer:
                 start_epoch,
                 self.epochs,
             )
+            if history:
+                self._write_history(history)
             return {
                 "skipped": True,
                 "epochs_completed": start_epoch,
                 "best_metric": best_metric,
-                "history": [],
+                "history": history,
             }
 
-        history = []
         for epoch in range(start_epoch, self.epochs):
             train_stats = self._train_epoch(epoch)
 
@@ -283,6 +344,7 @@ class Stage2SegTrainer:
             if is_best:
                 best_metric = monitored
 
+            history.append({"epoch": epoch + 1, "train": train_stats, "val": val_stats})
             state = {
                 "stage": self.stage_prefix,
                 "epoch": epoch + 1,
@@ -294,6 +356,7 @@ class Stage2SegTrainer:
                 "rng_states": capture_rng_states(),
                 "train_stats": train_stats,
                 "val_stats": val_stats,
+                "history": history,
             }
 
             self.ckpt_manager.save_checkpoint(
@@ -315,8 +378,8 @@ class Stage2SegTrainer:
                     },
                     upload=self.upload_checkpoints,
                 )
+            self._write_history(history)
 
-            history.append({"epoch": epoch + 1, "train": train_stats, "val": val_stats})
             logger.info(
                 "Stage2 Epoch %d/%d | train_loss=%.4f | val_oIoU=%s | best=%.4f",
                 epoch + 1,

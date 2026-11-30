@@ -15,7 +15,7 @@ data:
   max_train_samples: null
   max_val_samples: 4096
   batch_size: 256
-  num_workers: 2
+  num_workers: 0
 
 model:
   clip_model_name: "RN50"

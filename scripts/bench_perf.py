@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import gc
 import json
 import shutil
 import subprocess
@@ -513,6 +514,9 @@ def run_perf_benchmark(
 
     _plot_benchmark(rows, plot_path)
     logger.info("Saved benchmark artifacts to %s and %s", out_dir, plot_path)
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     return payload
 
 

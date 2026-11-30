@@ -184,6 +184,7 @@ class CLIPVarlenTokenizer:
     ) -> None:
         self.model_name = model_name
         self.context_length = int(context_length)
+        self._custom_tokenize_fn = tokenize_fn is not None
         if tokenize_fn is not None:
             self._tokenize_fn = tokenize_fn
         else:
@@ -198,6 +199,19 @@ class CLIPVarlenTokenizer:
             empty_tok = self._tokenize_fn([""])[0]
             nonzero = empty_tok.nonzero(as_tuple=False).flatten()
             self.eos_token_id = int(empty_tok[nonzero[-1]].item()) if nonzero.numel() >= 2 else 49407
+
+    def __getstate__(self) -> Dict[str, Any]:
+        state = self.__dict__.copy()
+        if not state.get("_custom_tokenize_fn", False):
+            state["_tokenize_fn"] = None
+        return state
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        if self._tokenize_fn is None and not self._custom_tokenize_fn:
+            import open_clip
+
+            self._tokenize_fn = open_clip.get_tokenizer(self.model_name)
 
     def encode_clip77(self, text: str) -> torch.Tensor:
         """Tokenize text into fixed-length (context_length,) int64 tensor for CLIP baselines."""

@@ -13,12 +13,18 @@ __all__ = [
 ]
 
 try:
-    from hybridris.engine.evaluator import RISMetricMeter, compute_mask_iou, evaluate_ris_model
+    from hybridris.engine.evaluator import (
+        RISMetricMeter,
+        compute_mask_iou,
+        compute_selection_and_mask_decomposition,
+        evaluate_ris_model,
+    )
     from hybridris.engine.trainer_distill import Stage1DistillTrainer, build_cosine_warmup_scheduler
     from hybridris.engine.trainer_seg import Stage2SegTrainer
 
     __all__ += [
         "compute_mask_iou",
+        "compute_selection_and_mask_decomposition",
         "RISMetricMeter",
         "evaluate_ris_model",
         "build_cosine_warmup_scheduler",

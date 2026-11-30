@@ -1,6 +1,7 @@
 """CLI script for Stage 1 Text Encoder Knowledge Distillation."""
 
 import argparse
+import gc
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -34,11 +35,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume", dest="resume", action="store_true", default=None)
     parser.add_argument("--no-resume", dest="resume", action="store_false")
     parser.add_argument("--no-upload", action="store_true")
+    parser.add_argument("--history-json", type=str, default=None)
+    parser.add_argument("--log-interval", type=int, default=None)
     parser.add_argument("--override", nargs="*", default=[])
     return parser
 
 
-def run_distill(cfg: Dict[str, Any], device: Optional[str] = None) -> Dict[str, Any]:
+def run_distill(
+    cfg: Dict[str, Any],
+    device: Optional[str] = None,
+    history_json: Optional[str] = None,
+    log_interval: Optional[int] = None,
+) -> Dict[str, Any]:
     """Execute Stage 1 knowledge distillation pipeline from parsed config."""
     import open_clip
     import torch
@@ -74,6 +82,7 @@ def run_distill(cfg: Dict[str, Any], device: Optional[str] = None) -> Dict[str, 
     hf_repo_id = hf_cfg.get("repo_id", "CBG6682/HybridRIS")
     push_to_hf = bool(hf_cfg.get("upload_checkpoints", True))
 
+    logger.info("[Stage1 1/4] Synchronizing filtered Parquet metadata cache in %s...", data_dir)
     filtered_cache_dir = build_filtered_metadata_cache(
         data_dir=data_dir,
         include_captions=include_captions,
@@ -92,6 +101,7 @@ def run_distill(cfg: Dict[str, Any], device: Optional[str] = None) -> Dict[str, 
     if include_captions and not (filtered_cache_dir / "distill_train_texts.parquet").is_file() and not captions_json.is_file():
         captions_json = prepare_coco_captions(data_dir)
 
+    logger.info("[Stage1 2/4] Tokenizing & indexing Stage 1 text datasets...")
     tok = CLIPVarlenTokenizer(model_name=model_cfg.get("clip_model_name", "RN50"))
     train_ds = DistillTextDataset(
         tokenizer=tok,
@@ -117,25 +127,30 @@ def run_distill(cfg: Dict[str, Any], device: Optional[str] = None) -> Dict[str, 
     )
 
     collator = VarlenTextCollator()
-    num_workers = int(data_cfg.get("num_workers", 2))
+    num_workers = int(data_cfg.get("num_workers", 0))
     batch_size = int(data_cfg.get("batch_size", 256))
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=batch_size,
-        shuffle=True,
-        num_workers=num_workers,
-        pin_memory=(dev_str.startswith("cuda")),
-        collate_fn=collator,
-    )
-    val_loader = DataLoader(
-        val_ds,
-        batch_size=batch_size,
-        shuffle=False,
-        num_workers=num_workers,
-        pin_memory=(dev_str.startswith("cuda")),
-        collate_fn=collator,
+    loader_kw: Dict[str, Any] = {
+        "batch_size": batch_size,
+        "num_workers": num_workers,
+        "pin_memory": (dev_str.startswith("cuda")),
+        "collate_fn": collator,
+    }
+    if num_workers > 0:
+        loader_kw["multiprocessing_context"] = "spawn"
+        loader_kw["persistent_workers"] = True
+
+    train_loader = DataLoader(train_ds, shuffle=True, **loader_kw)
+    val_loader = DataLoader(val_ds, shuffle=False, **loader_kw)
+    logger.info(
+        "[Stage1 2/4] Datasets ready: train=%d (%d steps/epoch, bs=%d, workers=%d) | val=%d",
+        len(train_ds),
+        len(train_loader),
+        batch_size,
+        num_workers,
+        len(val_ds),
     )
 
+    logger.info("[Stage1 3/4] Initializing CLIP teacher and HybridVarlenTextEncoder...")
     clip_model, _, _ = open_clip.create_model_and_transforms(
         model_cfg.get("clip_model_name", "RN50"),
         pretrained=model_cfg.get("clip_pretrained", "openai"),
@@ -166,13 +181,16 @@ def run_distill(cfg: Dict[str, Any], device: Optional[str] = None) -> Dict[str, 
         local_dir=train_cfg.get("checkpoints_dir", "./checkpoints"),
         enabled=bool(hf_cfg.get("enabled", True)),
     )
+    stage_prefix = hf_cfg.get("stage_prefix", "stage1")
+    eff_history_path = history_json or f"outputs/history/{stage_prefix.replace('/', '_')}_history.json"
+    logger.info("[Stage1 4/4] Starting distillation trainer (history=%s)...", eff_history_path)
     trainer = Stage1DistillTrainer(
         student=student,
         teacher=teacher,
         train_loader=train_loader,
         val_loader=val_loader,
         ckpt_manager=ckpt_mgr,
-        stage_prefix=hf_cfg.get("stage_prefix", "stage1"),
+        stage_prefix=stage_prefix,
         device=dev_str,
         epochs=int(train_cfg.get("epochs", 10)),
         lr=float(train_cfg.get("lr", 5e-4)),
@@ -184,13 +202,21 @@ def run_distill(cfg: Dict[str, Any], device: Optional[str] = None) -> Dict[str, 
         use_amp=bool(train_cfg.get("use_amp", True)),
         resume_from_last=bool(train_cfg.get("resume_from_last", True)),
         upload_checkpoints=bool(hf_cfg.get("upload_checkpoints", True)),
+        log_interval=log_interval,
+        history_path=eff_history_path,
     )
-    result = trainer.fit()
-    logger.info("Stage 1 completed: %s", result)
-    return result
+    try:
+        result = trainer.fit()
+        logger.info("Stage 1 completed: skipped=%s epochs=%s best=%.4f", result.get("skipped"), result.get("epochs_completed"), result.get("best_metric"))
+        return result
+    finally:
+        del trainer, student, teacher
+        gc.collect()
+        if dev_str.startswith("cuda") and torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
 
-def main(argv=None) -> None:
+def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     overrides = parse_cli_overrides(args.override) if args.override else {}
@@ -221,8 +247,16 @@ def main(argv=None) -> None:
     if args.no_upload:
         cfg["hf"]["upload_checkpoints"] = False
 
-    run_distill(cfg, device=args.device)
+    run_distill(
+        cfg,
+        device=args.device,
+        history_json=args.history_json,
+        log_interval=args.log_interval,
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    _rc = main()
+    if _rc:
+        raise SystemExit(_rc)

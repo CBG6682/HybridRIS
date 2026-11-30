@@ -47,7 +47,11 @@ HybridRIS/
 │   ├── train_seg.py
 │   ├── eval.py
 │   ├── bench_correctness.py
-│   └── bench_perf.py
+│   ├── bench_perf.py
+│   ├── bench_grounding.py
+│   └── generate_assets.py
+├── assets/                        # Publication figures & qualitative results
+│   └── README.md
 ├── tests/
 │   ├── test_packed_ops_cpu.py
 │   ├── test_metrics_losses_cpu.py
@@ -103,7 +107,8 @@ Upload [`demo.ipynb`](demo.ipynb) to **Kaggle** (with `HF_TOKEN` stored in **Kag
 3. **Section 2 (Datasets):** Downloads `jxu124/refcoco`, `jxu124/refcocoplus`, `jxu124/refcocog`, and selectively extracts only the required COCO `train2014` images + `captions_train2014.json` from `GAIA-URJC/COCO_2014` into `/tmp/hybridris_data` (Kaggle) or `/content/hybridris_data` (Colab), excluding all val/test `image_id`s from training sets.
 4. **Section 3 (Correctness):** Runs `pytest` CPU tests and `scripts/bench_correctness.py` (PyTorch Reference vs CUDA kernels on Forward & Backward).
 5. **Section 4 (Smoke Train & Auto-Resume Test):** Trains 2 smoke epochs, pushes `best.pt` & `last.pt` to `CBG6682/HybridRIS`, deletes local checkpoints to simulate session interruption, resumes `epoch 3` automatically from HuggingFace, and visualizes predicted masks.
-6. **Section 5 (Full Training & Benchmark):** Trains Stage 1 & Stage 2 (`RESUME_FROM_LAST=True` by default for hands-free Kaggle *Save Version*), evaluates `oIoU / mIoU / Pr@0.5 / Pr@0.7 / Pr@0.9`, and benchmarks latency (`P50/P95`), throughput (`Queries/sec`), module breakdown, and `Peak VRAM`.
+6. **Section 5 (Full Training & Benchmark):** Trains Stage 1 & Stage 2 (`RESUME_FROM_LAST=1` by default for hands-free Kaggle *Save Version*), evaluates `oIoU / mIoU / Pr@0.5 / Pr@0.7 / Pr@0.9`, and benchmarks latency (`P50/P95`), throughput (`Queries/sec`), module breakdown, and `Peak VRAM`.
+7. **Section 6 (Language Grounding Ablation & `assets/` Figures):** Separates language-backbone object selection (`Sel@1`, `PointAcc`, `InstSel@1`) from conditional mask quality (`Cond-mIoU@0.5`) and exports figures to `assets/`.
 
 ---
 
@@ -124,7 +129,25 @@ python scripts/bench_correctness.py
 
 # 5. Latency (P50/P95), Throughput & Peak VRAM Benchmark across N in {1,4,8,16,32}
 python scripts/bench_perf.py --config configs/benchmark.yaml --run-ncu
+
+# 6. Language-Backbone Object Selection vs Conditional Mask Quality Benchmark
+python scripts/bench_grounding.py --config configs/benchmark.yaml
+
+# 7. Generate publication figures into outputs/assets/ & assets/
+python scripts/generate_assets.py --config configs/benchmark.yaml --upload-to-hf
 ```
+
+---
+
+## Visual Results & Evaluation Assets (`assets/`)
+
+After running training and benchmarks via `demo.ipynb` (Section 6) or `scripts/generate_assets.py`, the following figures are written to `assets/`:
+
+- `assets/training_curves.png` — Stage 1 distillation loss / cosine similarity and Stage 2 segmentation loss + validation `oIoU` / `mIoU` curves.
+- `assets/t4_benchmark.png` — E2E latency `P50`, throughput `QPS`, `Peak VRAM`, and `hybrid_kernel` per-module latency breakdown across query counts `N in {1, 4, 8, 16, 32}`.
+- `assets/grounding_ablation.png` — Isolated language-backbone `Sel@1` (`CLIP Original` vs `Hybrid Stage 1` vs `Hybrid Stage 2` on identical frozen visual crops), E2E `InstSel@1` vs `Cond-mIoU@0.5`, and standalone text encoder throughput.
+- `assets/qualitative_demo.png` — Multi-query Zero-Copy predictions on multi-object validation images with ground-truth contours and IoU overlays.
+- `assets/correctness_parity.png` — CUDA kernel vs PyTorch numerical parity (`Cosine Similarity` & `Max Abs Error`).
 
 ---
 
