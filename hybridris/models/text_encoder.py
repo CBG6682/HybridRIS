@@ -16,6 +16,60 @@ from hybridris.models.blocks import (
 from hybridris.utils.packed_ops import gather_eos_tokens
 
 
+def _effective_attention_mask_dtype(tensor: torch.Tensor) -> torch.dtype:
+    """Return attention mask dtype matching query tensors under active AMP autocast or native dtype."""
+    dev_type = tensor.device.type
+    try:
+        autocast_on = torch.is_autocast_enabled(dev_type)
+    except TypeError:
+        autocast_on = (dev_type == "cuda") and torch.is_autocast_enabled()
+    if autocast_on:
+        try:
+            return torch.get_autocast_dtype(dev_type)
+        except (AttributeError, TypeError):
+            return torch.get_autocast_gpu_dtype() if dev_type == "cuda" else tensor.dtype
+    return tensor.dtype
+
+
+def _is_transformer_batch_first(transformer: nn.Module) -> bool:
+    """Detect whether a CLIP-style Transformer expects (B, L, D) instead of (L, B, D)."""
+    if hasattr(transformer, "batch_first"):
+        return bool(getattr(transformer, "batch_first"))
+    resblocks = getattr(transformer, "resblocks", None)
+    if resblocks is not None and len(resblocks) > 0:
+        attn = getattr(resblocks[0], "attn", None)
+        if isinstance(attn, nn.MultiheadAttention):
+            return bool(getattr(attn, "batch_first", False))
+        if attn is not None:
+            # open_clip Attention calls F.scaled_dot_product_attention directly on (B, L, D).
+            return bool(getattr(attn, "batch_first", True))
+    layers = getattr(transformer, "layers", None)
+    if layers is not None and len(layers) > 0:
+        sa = getattr(layers[0], "self_attn", None)
+        if sa is not None:
+            return bool(getattr(sa, "batch_first", False))
+    return False
+
+
+def _run_clip_transformer(
+    transformer: nn.Module,
+    x: torch.Tensor,
+    attn_mask_buf: Optional[torch.Tensor],
+    seq_len: int,
+) -> torch.Tensor:
+    """Execute CLIP text transformer with layout detection and AMP-safe causal mask dtype."""
+    mask_dtype = _effective_attention_mask_dtype(x)
+    if attn_mask_buf is not None:
+        causal_mask = attn_mask_buf[:seq_len, :seq_len].to(device=x.device, dtype=mask_dtype)
+    else:
+        causal_mask = torch.full((seq_len, seq_len), float("-inf"), device=x.device, dtype=mask_dtype)
+        causal_mask = torch.triu(causal_mask, diagonal=1)
+
+    if _is_transformer_batch_first(transformer):
+        return transformer(x, attn_mask=causal_mask)
+    return transformer(x.permute(1, 0, 2), attn_mask=causal_mask).permute(1, 0, 2)
+
+
 class CLIPTeacherTextEncoder(nn.Module):
     """Frozen OpenAI/OpenCLIP text encoder teacher with dynamic L_max positional slicing."""
 
@@ -72,17 +126,7 @@ class CLIPTeacherTextEncoder(nn.Module):
 
         x = self.token_embedding(input_ids_padded).to(dtype=weight_dtype)
         x = x + self.positional_embedding[:seq_len].to(dtype=weight_dtype, device=x.device)
-
-        if self.attn_mask is not None:
-            causal_mask = self.attn_mask[:seq_len, :seq_len].to(device=x.device, dtype=x.dtype)
-        else:
-            causal_mask = torch.full((seq_len, seq_len), float("-inf"), device=x.device, dtype=x.dtype)
-            causal_mask = torch.triu(causal_mask, diagonal=1)
-
-        if hasattr(self.transformer, "batch_first"):
-            x = self.transformer(x, attn_mask=causal_mask)
-        else:
-            x = self.transformer(x.permute(1, 0, 2), attn_mask=causal_mask).permute(1, 0, 2)
+        x = _run_clip_transformer(self.transformer, x, self.attn_mask, seq_len)
 
         h_padded = self.ln_final(x)
 

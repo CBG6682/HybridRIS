@@ -281,3 +281,68 @@ def test_teacher_slicing_and_baseline_cris_forward_backward() -> None:
     loss = out["mask_logits"].sum() + out["vis_con_feat"].sum() + out["text_con_feat"].sum()
     loss.backward()
     assert images.grad is not None and torch.isfinite(images.grad).all()
+
+
+def test_clip_transformer_layout_detection() -> None:
+    """Verify CLIPTeacherTextEncoder and _CRISClipTextWrapper handle OpenCLIP & OpenAI layouts."""
+    import torch.nn.functional as F
+
+    class _OpenCLIPAttnStub(nn.Module):
+        def __init__(self, d_model: int, nhead: int) -> None:
+            super().__init__()
+            self.nhead = nhead
+            self.qkv = nn.Linear(d_model, d_model * 3, bias=False)
+
+        def forward(self, q_x: torch.Tensor, attn_mask: torch.Tensor = None) -> torch.Tensor:
+            b, l, d = q_x.shape
+            h = self.nhead
+            q, k, v = self.qkv(q_x).view(b, l, 3, h, d // h).permute(2, 0, 3, 1, 4)
+            out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+            return out.transpose(1, 2).reshape(b, l, d)
+
+    class _OpenCLIPResBlockStub(nn.Module):
+        def __init__(self, d_model: int, nhead: int) -> None:
+            super().__init__()
+            self.attn = _OpenCLIPAttnStub(d_model, nhead)
+
+        def forward(self, x: torch.Tensor, attn_mask: torch.Tensor = None) -> torch.Tensor:
+            return x + self.attn(x, attn_mask=attn_mask)
+
+    class _OpenCLIPTransformerStub(nn.Module):
+        # Intentionally omit `batch_first` attribute to mimic modern open_clip.Transformer.
+        def __init__(self, d_model: int, nhead: int) -> None:
+            super().__init__()
+            self.resblocks = nn.ModuleList([_OpenCLIPResBlockStub(d_model, nhead)])
+
+        def forward(self, x: torch.Tensor, attn_mask: torch.Tensor = None) -> torch.Tensor:
+            for blk in self.resblocks:
+                x = blk(x, attn_mask=attn_mask)
+            return x
+
+    clip_openclip = _TinyDummyCLIP(vocab_size=256, d_model=64, embed_dim=64, n_ctx=32)
+    clip_openclip.transformer = _OpenCLIPTransformerStub(d_model=64, nhead=4)
+
+    teacher = CLIPTeacherTextEncoder(clip_openclip)
+    wrapper = _CRISClipTextWrapper(clip_openclip, freeze=True)
+
+    # Batch size != seq_len (4 != 11) catches wrong LND/NLD permute immediately.
+    ids = torch.zeros(4, 11, dtype=torch.int64)
+    ids[:, 0] = 1
+    ids[:, -1] = 255
+    mask = ids != 0
+    t_out = teacher(ids, padding_mask=mask)
+    w_feat, s_feat = wrapper(ids)
+    assert t_out["h_padded"].shape == (4, 11, 64)
+    assert w_feat.shape == (4, 11, 64)
+    assert s_feat.shape == (4, 64)
+
+    # Verify legacy LND nn.TransformerEncoder(batch_first=False) without .batch_first also works.
+    lnd_enc = nn.TransformerEncoder(
+        nn.TransformerEncoderLayer(d_model=64, nhead=4, dim_feedforward=128, batch_first=False),
+        num_layers=1,
+    )
+    clip_legacy = _TinyDummyCLIP(vocab_size=256, d_model=64, embed_dim=64, n_ctx=32)
+    clip_legacy.transformer = lnd_enc
+    teacher_legacy = CLIPTeacherTextEncoder(clip_legacy)
+    t_leg = teacher_legacy(ids, padding_mask=mask)
+    assert t_leg["h_padded"].shape == (4, 11, 64)

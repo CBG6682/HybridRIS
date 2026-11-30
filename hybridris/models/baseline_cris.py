@@ -6,6 +6,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from hybridris.models.text_encoder import _run_clip_transformer
 from hybridris.models.vision_backbone import CLIPRN50Backbone
 from hybridris.utils.packed_ops import build_2d_coord_grid, build_2d_sincos_pos_embed
 
@@ -51,12 +52,13 @@ class _CRISNeck(nn.Module):
         query_to_img_idx: torch.Tensor,
     ) -> torch.Tensor:
         # Original CRIS duplicates backbone features N times before multimodal neck fusion.
-        c3 = vis_feats["c3"][query_to_img_idx].float()
-        c4 = vis_feats["c4"][query_to_img_idx].float()
-        c5 = vis_feats["c5"][query_to_img_idx].float()
+        work_dtype = self.proj_c5.conv.weight.dtype
+        c3 = vis_feats["c3"][query_to_img_idx].to(dtype=work_dtype)
+        c4 = vis_feats["c4"][query_to_img_idx].to(dtype=work_dtype)
+        c5 = vis_feats["c5"][query_to_img_idx].to(dtype=work_dtype)
 
         p5 = self.proj_c5(c5)
-        t_gate = torch.sigmoid(self.txt_proj(t_sent.float())).unsqueeze(-1).unsqueeze(-1)
+        t_gate = torch.sigmoid(self.txt_proj(t_sent.to(dtype=work_dtype))).unsqueeze(-1).unsqueeze(-1)
         fq5 = p5 * t_gate
 
         fq5_up = F.interpolate(fq5, size=c4.shape[-2:], mode="bilinear", align_corners=False)
@@ -106,17 +108,7 @@ class _CRISClipTextWrapper(nn.Module):
         weight_dtype = self.token_embedding.weight.dtype
         x = self.token_embedding(input_ids_clip77).to(dtype=weight_dtype)
         x = x + self.positional_embedding[:seq_len].to(dtype=weight_dtype, device=x.device)
-
-        if self.attn_mask is not None:
-            causal_mask = self.attn_mask[:seq_len, :seq_len].to(device=x.device, dtype=x.dtype)
-        else:
-            causal_mask = torch.full((seq_len, seq_len), float("-inf"), device=x.device, dtype=x.dtype)
-            causal_mask = torch.triu(causal_mask, diagonal=1)
-
-        if hasattr(self.transformer, "batch_first"):
-            x = self.transformer(x, attn_mask=causal_mask)
-        else:
-            x = self.transformer(x.permute(1, 0, 2), attn_mask=causal_mask).permute(1, 0, 2)
+        x = _run_clip_transformer(self.transformer, x, self.attn_mask, seq_len)
 
         word_feat = self.ln_final(x)
         eos_pos = input_ids_clip77.argmax(dim=-1)
@@ -130,7 +122,7 @@ class _CRISClipTextWrapper(nn.Module):
                 sent_feat = eos @ self.text_projection.to(dtype=eos.dtype, device=eos.device)
         else:
             sent_feat = eos
-        return word_feat.float(), sent_feat.float()
+        return word_feat, sent_feat
 
 
 class BaselineCRIS(nn.Module):
@@ -281,8 +273,14 @@ class BaselineCRIS(nn.Module):
         b_mask = dyn[:, -1:]
         mask_logits = torch.einsum("nc,nchw->nhw", w_mask, f_vis_dup) + b_mask.unsqueeze(-1)
 
-        vis_con_feat = F.normalize(self.con_vis_proj(f_vis_dup).float(), dim=1)
-        text_con_feat = F.normalize(self.con_text_proj(t_sent.float()), dim=-1)
+        vis_con_feat = F.normalize(
+            self.con_vis_proj(f_vis_dup.to(dtype=self.con_vis_proj.weight.dtype)).float(),
+            dim=1,
+        )
+        text_con_feat = F.normalize(
+            self.con_text_proj(t_sent.to(dtype=self.con_text_proj.weight.dtype)).float(),
+            dim=-1,
+        )
         dup_query_idx = torch.arange(n_queries, dtype=torch.int64, device=images.device)
 
         return {
