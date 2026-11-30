@@ -226,24 +226,30 @@ def load_filtered_ris_records_parquet(
     exclude_image_ids: Optional[Set[int]] = None,
 ) -> List[Dict[str, Any]]:
     """Load flattened RefCOCO/+/g records for matching datasets and split from Parquet."""
-    import pyarrow.compute as pc
     import pyarrow.parquet as pq
 
+    if not datasets_list:
+        return []
+
     canon_datasets = [normalize_dataset_name(d) for d in datasets_list]
-    canon_split = normalize_split_name(canon_datasets[0], split)
+    dnf_filters = [
+        [("dataset", "=", ds_key), ("split", "=", normalize_split_name(ds_key, split))]
+        for ds_key in canon_datasets
+    ]
     path = Path(filtered_cache_dir) / "ris_records.parquet"
 
-    table = pq.read_table(
-        str(path),
-        filters=[("dataset", "in", canon_datasets), ("split", "=", canon_split)],
-    )
-    if exclude_image_ids:
-        keep_mask = pc.invert(pc.is_in(table["image_id"], value_set=list(exclude_image_ids)))
-        table = table.filter(keep_mask)
-
+    table = pq.read_table(str(path), filters=dnf_filters)
     cols = table.to_pydict()
-    n_rows = len(cols.get("image_id", []))
+    image_ids = cols.get("image_id", [])
+    n_rows = len(image_ids)
     keys = list(cols.keys())
+    if exclude_image_ids:
+        excl = {int(x) for x in exclude_image_ids}
+        return [
+            {k: cols[k][i] for k in keys}
+            for i in range(n_rows)
+            if int(image_ids[i]) not in excl
+        ]
     return [{k: cols[k][i] for k in keys} for i in range(n_rows)]
 
 
