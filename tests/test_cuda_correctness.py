@@ -283,16 +283,38 @@ def verify_e2e_hybrid_ris_cuda(device: torch.device, quick: bool = False) -> Dic
     train_mask_s = _compare_tensors(out_k["mask_logits"], out_r["mask_logits"], min_cos=0.985)
     train_sent_s = _compare_tensors(out_k["t_sent"], out_r["t_sent"], min_cos=0.985)
     train_ground_s = _compare_tensors(out_k["t_grounded"], out_r["t_grounded"], min_cos=0.985)
+    train_vis_con_s = _compare_tensors(out_k["vis_con_feat"], out_r["vis_con_feat"], min_cos=0.985)
+    train_text_con_s = _compare_tensors(out_k["text_con_feat"], out_r["text_con_feat"], min_cos=0.985)
 
     w_mask = torch.randn_like(out_r["mask_logits"]) * 0.05
-    (out_r["mask_logits"].float() * w_mask.float()).sum().backward()
-    (out_k["mask_logits"].float() * w_mask.float()).sum().backward()
+    w_sent = torch.randn_like(out_r["t_sent"]) * 0.05
+    w_vcon = torch.randn_like(out_r["vis_con_feat"]) * 0.05
+    w_tcon = torch.randn_like(out_r["text_con_feat"]) * 0.05
 
-    trainable_k = [p for p in model_kern.parameters() if p.requires_grad]
-    all_grads_finite = all(
-        (p.grad is not None and torch.isfinite(p.grad).all().item())
-        for p in trainable_k
+    loss_r = (
+        (out_r["mask_logits"].float() * w_mask.float()).sum()
+        + (out_r["t_sent"].float() * w_sent.float()).sum()
+        + (out_r["vis_con_feat"].float() * w_vcon.float()).sum()
+        + (out_r["text_con_feat"].float() * w_tcon.float()).sum()
     )
+    loss_k = (
+        (out_k["mask_logits"].float() * w_mask.float()).sum()
+        + (out_k["t_sent"].float() * w_sent.float()).sum()
+        + (out_k["vis_con_feat"].float() * w_vcon.float()).sum()
+        + (out_k["text_con_feat"].float() * w_tcon.float()).sum()
+    )
+    loss_r.backward()
+    loss_k.backward()
+
+    missing_grad_names = [
+        name for name, p in model_kern.named_parameters() if p.requires_grad and p.grad is None
+    ]
+    nonfinite_grad_names = [
+        name
+        for name, p in model_kern.named_parameters()
+        if p.requires_grad and p.grad is not None and not torch.isfinite(p.grad).all().item()
+    ]
+    all_grads_finite = len(missing_grad_names) == 0 and len(nonfinite_grad_names) == 0
     grad_head_s = _compare_tensors(
         model_kern.mask_head.mask_mlp[0].weight.grad,
         model_ref.mask_head.mask_mlp[0].weight.grad,
@@ -327,6 +349,8 @@ def verify_e2e_hybrid_ris_cuda(device: torch.device, quick: bool = False) -> Dic
         train_mask_s["passed"]
         and train_sent_s["passed"]
         and train_ground_s["passed"]
+        and train_vis_con_s["passed"]
+        and train_text_con_s["passed"]
         and grad_head_s["passed"]
         and eval_mask_s["passed"]
         and all_grads_finite
@@ -336,9 +360,13 @@ def verify_e2e_hybrid_ris_cuda(device: torch.device, quick: bool = False) -> Dic
         "train_mask": train_mask_s,
         "train_t_sent": train_sent_s,
         "train_t_grounded": train_ground_s,
+        "train_vis_con": train_vis_con_s,
+        "train_text_con": train_text_con_s,
         "bwd_mask_mlp": grad_head_s,
         "eval_fp16_mask": eval_mask_s,
         "all_grads_finite": all_grads_finite,
+        "missing_grad_names": missing_grad_names,
+        "nonfinite_grad_names": nonfinite_grad_names,
         "passed": passed,
     }
 

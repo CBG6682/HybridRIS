@@ -72,6 +72,13 @@ def main(argv=None) -> int:
                 f"{suite_name:<20} | {check_name:<24} | {metrics['max_abs_err']:>9.5f} | "
                 f"{metrics['mean_abs_err']:>9.5f} | {metrics['cos_sim']:>8.5f} | {status:<6}"
             )
+        if not res["passed"]:
+            if res.get("missing_grad_names"):
+                print(f"  [DETAIL] {res['suite']} missing grads: {res['missing_grad_names']}")
+            if res.get("nonfinite_grad_names"):
+                print(f"  [DETAIL] {res['suite']} non-finite grads: {res['nonfinite_grad_names']}")
+            if "all_grads_finite" in res and not res["all_grads_finite"]:
+                print(f"  [DETAIL] {res['suite']} all_grads_finite=False")
 
     if args.output_json:
         out_path = Path(args.output_json)
