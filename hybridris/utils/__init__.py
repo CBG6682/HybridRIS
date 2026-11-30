@@ -1,7 +1,13 @@
 """Utility helpers for HybridRIS."""
 
 from hybridris.utils.config import deep_merge, load_config, parse_cli_overrides, save_config
-from hybridris.utils.logging import detect_runtime_env, get_default_data_dir, get_logger
+from hybridris.utils.logging import (
+    SecretRedactingFilter,
+    detect_runtime_env,
+    get_default_data_dir,
+    get_logger,
+    redact_secrets,
+)
 from hybridris.utils.seed import capture_rng_states, restore_rng_states, seed_everything
 
 __all__ = [
@@ -12,6 +18,8 @@ __all__ = [
     "detect_runtime_env",
     "get_default_data_dir",
     "get_logger",
+    "redact_secrets",
+    "SecretRedactingFilter",
     "seed_everything",
     "capture_rng_states",
     "restore_rng_states",

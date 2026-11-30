@@ -187,9 +187,11 @@ class Stage2SegTrainer:
             if should_step:
                 self.scaler.unscale_(self.optimizer)
                 torch.nn.utils.clip_grad_norm_(trainable, self.max_grad_norm)
+                scale_before = self.scaler.get_scale() if self.amp_enabled else None
                 self.scaler.step(self.optimizer)
                 self.scaler.update()
-                self.scheduler.step()
+                if scale_before is None or self.scaler.get_scale() >= scale_before:
+                    self.scheduler.step()
                 self.optimizer.zero_grad(set_to_none=True)
 
             steps += 1

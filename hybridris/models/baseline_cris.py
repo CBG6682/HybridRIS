@@ -59,14 +59,14 @@ class _CRISNeck(nn.Module):
 
         p5 = self.proj_c5(c5)
         t_gate = torch.sigmoid(self.txt_proj(t_sent.to(dtype=work_dtype))).unsqueeze(-1).unsqueeze(-1)
-        fq5 = p5 * t_gate
+        fq5 = p5 * t_gate.to(dtype=p5.dtype)
 
-        fq5_up = F.interpolate(fq5, size=c4.shape[-2:], mode="bilinear", align_corners=False)
+        fq5_up = F.interpolate(fq5, size=c4.shape[-2:], mode="bilinear", align_corners=False).to(dtype=c4.dtype)
         fq4 = self.fuse_c4(torch.cat((fq5_up, c4), dim=1))
 
-        fq4_up = F.interpolate(fq4, size=c3.shape[-2:], mode="bilinear", align_corners=False)
+        fq4_up = F.interpolate(fq4, size=c3.shape[-2:], mode="bilinear", align_corners=False).to(dtype=c3.dtype)
         fq3 = self.fuse_c3(torch.cat((fq4_up, c3), dim=1))
-        fq3_down = F.avg_pool2d(self.down_c3(fq3), kernel_size=2, stride=2)
+        fq3_down = F.avg_pool2d(self.down_c3(fq3), kernel_size=2, stride=2).to(dtype=fq4.dtype)
         n_queries, _, h_f, w_f = fq4.shape
         if fq3_down.shape[-2:] != (h_f, w_f):
             fq3_down = F.interpolate(fq3_down, size=(h_f, w_f), mode="bilinear", align_corners=False)
@@ -268,10 +268,11 @@ class BaselineCRIS(nn.Module):
         f_vis_dup = self.vis_up1(F.interpolate(fq_dec, scale_factor=2.0, mode="bilinear", align_corners=False))
         f_vis_dup = self.vis_up2(F.interpolate(f_vis_dup, scale_factor=2.0, mode="bilinear", align_corners=False))
 
-        dyn = self.txt_dyn_proj(t_sent.to(dtype=f_vis_dup.dtype))
+        dyn = self.txt_dyn_proj(t_sent.to(dtype=self.txt_dyn_proj.weight.dtype))
         w_mask = dyn[:, :-1]
-        b_mask = dyn[:, -1:]
-        mask_logits = torch.einsum("nc,nchw->nhw", w_mask, f_vis_dup) + b_mask.unsqueeze(-1)
+        b_mask = dyn[:, -1:].to(dtype=w_mask.dtype)
+        f_mask = f_vis_dup.to(dtype=w_mask.dtype)
+        mask_logits = torch.einsum("nc,nchw->nhw", w_mask, f_mask) + b_mask.unsqueeze(-1)
 
         vis_con_feat = F.normalize(
             self.con_vis_proj(f_vis_dup.to(dtype=self.con_vis_proj.weight.dtype)).float(),

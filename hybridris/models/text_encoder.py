@@ -65,9 +65,13 @@ def _run_clip_transformer(
         causal_mask = torch.full((seq_len, seq_len), float("-inf"), device=x.device, dtype=mask_dtype)
         causal_mask = torch.triu(causal_mask, diagonal=1)
 
-    if _is_transformer_batch_first(transformer):
-        return transformer(x, attn_mask=causal_mask)
-    return transformer(x.permute(1, 0, 2), attn_mask=causal_mask).permute(1, 0, 2)
+    batch_first = _is_transformer_batch_first(transformer)
+    inp = x if batch_first else x.permute(1, 0, 2)
+    if isinstance(transformer, nn.TransformerEncoder):
+        out = transformer(inp, mask=causal_mask)
+    else:
+        out = transformer(inp, attn_mask=causal_mask)
+    return out if batch_first else out.permute(1, 0, 2)
 
 
 class CLIPTeacherTextEncoder(nn.Module):

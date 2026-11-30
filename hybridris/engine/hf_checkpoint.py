@@ -81,6 +81,7 @@ class HFCheckpointManager:
         self.local_dir.mkdir(parents=True, exist_ok=True)
         self.token = resolve_hf_token(token)
         self.enabled = bool(enabled)
+        self.last_upload_ok: bool = False
 
     def local_path(self, stage_prefix: str, filename: str) -> Path:
         clean_stage = stage_prefix.strip("/")
@@ -127,6 +128,7 @@ class HFCheckpointManager:
         torch.save(state, str(tmp_path))
         os.replace(tmp_path, target_path)
 
+        self.last_upload_ok = False
         if upload and self.enabled and self.token:
             try:
                 from huggingface_hub import HfApi
@@ -140,8 +142,10 @@ class HFCheckpointManager:
                     repo_type="model",
                     commit_message=f"Update {remote}",
                 )
+                self.last_upload_ok = True
                 logger.info("Uploaded checkpoint to hf://%s/%s", self.repo_id, remote)
             except Exception as exc:
+                self.last_upload_ok = False
                 logger.warning("HuggingFace checkpoint upload failed (%s): %s", filename, redact_secrets(str(exc)))
 
         return target_path

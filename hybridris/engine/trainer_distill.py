@@ -151,9 +151,11 @@ class Stage1DistillTrainer:
                 [p for p in self.student.parameters() if p.requires_grad],
                 self.max_grad_norm,
             )
+            scale_before = self.scaler.get_scale() if self.amp_enabled else None
             self.scaler.step(self.optimizer)
             self.scaler.update()
-            self.scheduler.step()
+            if scale_before is None or self.scaler.get_scale() >= scale_before:
+                self.scheduler.step()
 
             dt = max(1e-6, time.perf_counter() - t0)
             toks = int(batch["input_ids_packed"].numel())

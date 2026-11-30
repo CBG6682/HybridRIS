@@ -335,6 +335,16 @@ def _upload_filtered_metadata_to_hf(
         return False
 
 
+def _hf_file_exists(repo_id: str, path_in_repo: str, token: Optional[str]) -> bool:
+    """Return True if path_in_repo exists in HuggingFace model repository."""
+    try:
+        from huggingface_hub import HfApi
+
+        return bool(HfApi(token=token).file_exists(repo_id=repo_id, filename=path_in_repo, repo_type="model"))
+    except Exception:
+        return False
+
+
 def build_filtered_metadata_cache(
     data_dir: Union[str, Path],
     datasets_list: Sequence[str] = ("refcoco", "refcoco+", "refcocog"),
@@ -360,10 +370,13 @@ def build_filtered_metadata_cache(
         "distill_val_texts.parquet",
         "ris_records.parquet",
     ]
+    token = _get_hf_token()
     if (fc_dir / "manifest.json").is_file() and all((fc_dir / f).is_file() for f in required_files):
+        if push_to_hf and hf_repo_id and include_captions and token:
+            if not _hf_file_exists(hf_repo_id, f"{HF_FILTERED_PREFIX}/manifest.json", token):
+                _upload_filtered_metadata_to_hf(fc_dir, required_files, hf_repo_id, token)
         return fc_dir
 
-    token = _get_hf_token()
     if hf_repo_id and _try_download_filtered_metadata_from_hf(fc_dir, hf_repo_id, token):
         eval_ids = load_filtered_eval_ids_parquet(fc_dir)
         with open(root / "eval_image_ids.json", "w", encoding="utf-8") as f:
@@ -517,6 +530,7 @@ def prepare_coco_captions(
             repo_type="dataset",
             local_dir=str(tmp_dir),
             cache_dir=str(tmp_dir / "hf_cache"),
+            token=_get_hf_token(),
         )
         with zipfile.ZipFile(zip_path, "r") as zf:
             matches = [m for m in zf.namelist() if os.path.basename(m) == "captions_train2014.json"]
@@ -543,13 +557,16 @@ def _try_download_images_from_hf_parquet(
     from tqdm.auto import tqdm
 
     tmp_dir = images_dir.parent / "_tmp_dl_img_shards"
+    shard_cache = tmp_dir / "hf_cache"
     try:
         enable_hf_transfer()
+        shard_cache.mkdir(parents=True, exist_ok=True)
         manifest_path = hf_hub_download(
             repo_id=repo_id,
             filename=f"{HF_FILTERED_PREFIX}/images_manifest.json",
             repo_type="model",
             token=token,
+            cache_dir=str(shard_cache),
         )
         with open(manifest_path, "r", encoding="utf-8") as f:
             manifest = json.load(f)
@@ -557,13 +574,14 @@ def _try_download_images_from_hf_parquet(
         if not shards:
             return False
 
-        tmp_dir.mkdir(parents=True, exist_ok=True)
         for shard_name in tqdm(shards, desc="Downloading HF image Parquet shards", unit="shard"):
+            shard_cache.mkdir(parents=True, exist_ok=True)
             cached = hf_hub_download(
                 repo_id=repo_id,
                 filename=f"{HF_IMAGES_PREFIX}/{shard_name}",
                 repo_type="model",
                 token=token,
+                cache_dir=str(shard_cache),
             )
             table = pq.read_table(cached, columns=["file_name", "image_bytes"])
             fnames = table["file_name"].to_pylist()
@@ -574,10 +592,7 @@ def _try_download_images_from_hf_parquet(
                     if not out_file.is_file():
                         with open(out_file, "wb") as dst:
                             dst.write(raw_bytes)
-            try:
-                os.remove(cached)
-            except OSError:
-                pass
+            shutil.rmtree(shard_cache, ignore_errors=True)
 
         missing = {fn for fn in target_set if not (images_dir / fn).is_file()}
         if not missing:
@@ -710,11 +725,14 @@ def prepare_coco_images(
         target_set = set(sorted(target_set)[: int(max_images)])
 
     missing = {fn for fn in target_set if not (images_dir / fn).is_file()}
+    token = _get_hf_token()
     if not missing:
         logger.info("All %d required COCO images already present in %s", len(target_set), images_dir)
+        if push_to_hf and hf_cache_repo_id and max_images is None and token:
+            if not _hf_file_exists(hf_cache_repo_id, f"{HF_FILTERED_PREFIX}/images_manifest.json", token):
+                _upload_images_as_parquet_shards(images_dir, target_set, hf_cache_repo_id, token)
         return images_dir
 
-    token = _get_hf_token()
     if hf_cache_repo_id and max_images is None:
         if _try_download_images_from_hf_parquet(images_dir, missing, hf_cache_repo_id, token):
             return images_dir
@@ -735,6 +753,7 @@ def prepare_coco_images(
             repo_type="dataset",
             local_dir=str(tmp_dir),
             cache_dir=str(tmp_dir / "hf_cache"),
+            token=token,
         )
         with zipfile.ZipFile(zip_path, "r") as zf:
             members = [
@@ -774,11 +793,11 @@ def prepare_all_datasets(
     root = Path(data_dir) if data_dir is not None else Path(get_default_data_dir())
     root.mkdir(parents=True, exist_ok=True)
 
-    is_full_set = tuple(normalize_dataset_name(d) for d in datasets_list) == (
+    is_full_set = {normalize_dataset_name(d) for d in datasets_list} == {
         "refcoco",
         "refcoco+",
         "refcocog",
-    )
+    }
     fc_dir = build_filtered_metadata_cache(
         data_dir=root,
         datasets_list=datasets_list,

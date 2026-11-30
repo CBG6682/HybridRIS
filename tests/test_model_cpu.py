@@ -346,3 +346,33 @@ def test_clip_transformer_layout_detection() -> None:
     teacher_legacy = CLIPTeacherTextEncoder(clip_legacy)
     t_leg = teacher_legacy(ids, padding_mask=mask)
     assert t_leg["h_padded"].shape == (4, 11, 64)
+
+    # Verify legacy OpenAI CLIP Transformer (no .batch_first, resblocks[0].attn is nn.MultiheadAttention LND).
+    class _OpenAIRecBlockStub(nn.Module):
+        def __init__(self, d_model: int, nhead: int) -> None:
+            super().__init__()
+            self.attn = nn.MultiheadAttention(d_model, nhead, batch_first=False)
+
+        def forward(self, x: torch.Tensor, attn_mask: torch.Tensor = None) -> torch.Tensor:
+            out, _ = self.attn(x, x, x, attn_mask=attn_mask, need_weights=False)
+            return x + out
+
+    class _OpenAITransformerStub(nn.Module):
+        def __init__(self, d_model: int, nhead: int) -> None:
+            super().__init__()
+            self.resblocks = nn.ModuleList([_OpenAIRecBlockStub(d_model, nhead)])
+
+        def forward(self, x: torch.Tensor, attn_mask: torch.Tensor = None) -> torch.Tensor:
+            for blk in self.resblocks:
+                x = blk(x, attn_mask=attn_mask)
+            return x
+
+    clip_openai = _TinyDummyCLIP(vocab_size=256, d_model=64, embed_dim=64, n_ctx=32)
+    clip_openai.transformer = _OpenAITransformerStub(d_model=64, nhead=4)
+    teacher_openai = CLIPTeacherTextEncoder(clip_openai)
+    wrapper_openai = _CRISClipTextWrapper(clip_openai, freeze=True)
+    t_oai = teacher_openai(ids, padding_mask=mask)
+    w_oai, s_oai = wrapper_openai(ids)
+    assert t_oai["h_padded"].shape == (4, 11, 64)
+    assert w_oai.shape == (4, 11, 64)
+    assert s_oai.shape == (4, 64)

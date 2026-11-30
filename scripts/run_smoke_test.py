@@ -146,13 +146,38 @@ def main(argv=None) -> int:
     s2_val_loader = DataLoader(s2_val_ds, batch_size=int(s_data["seg_batch_images"]), shuffle=False, collate_fn=s2_collator)
 
     # 1. Fresh 2-epoch smoke training (Stage 1 -> Stage 2)
+    clip_name = s_model.get("clip_model_name", "RN50")
+    clip_pretrained = s_model.get("clip_pretrained", "openai")
+    freeze_stages = int(s_model.get("freeze_stages", 3))
+    freeze_bn = bool(s_model.get("freeze_bn", True))
+    freeze_tok = bool(s_model.get("freeze_token_embedding", True))
+    d_model = int(s_model.get("d_model", 512))
+    fpn_dim = int(s_model.get("fpn_dim", 256))
+    con_dim = int(s_model.get("con_dim", 256))
+    num_q_heads = int(s_model.get("num_q_heads", 8))
+    num_kv_heads = int(s_model.get("num_kv_heads", 4))
+    text_hidden_dim = int(s_model.get("text_hidden_dim", 1536))
+    decoder_hidden_dim = int(s_model.get("decoder_hidden_dim", 1536))
+    max_seq_len = int(s_model.get("max_seq_len", 512))
+    use_c2_skip = bool(s_model.get("use_c2_skip", True))
+
     clip_model, _, _ = open_clip.create_model_and_transforms(
-        s_model.get("clip_model_name", "RN50"),
-        pretrained=s_model.get("clip_pretrained", "openai"),
+        clip_name,
+        pretrained=clip_pretrained,
     )
     teacher = CLIPTeacherTextEncoder(clip_model)
-    student = HybridVarlenTextEncoder(backend=backend)
-    student.init_from_clip_teacher(teacher, freeze_token_embedding=True)
+    student = HybridVarlenTextEncoder(
+        vocab_size=int(teacher.token_embedding.num_embeddings),
+        d_model=d_model,
+        embed_dim=int(teacher.embed_dim),
+        num_q_heads=num_q_heads,
+        num_kv_heads=num_kv_heads,
+        hidden_dim=text_hidden_dim,
+        max_seq_len=max_seq_len,
+        backend=backend,
+        freeze_token_embedding=freeze_tok,
+    )
+    student.init_from_clip_teacher(teacher, freeze_token_embedding=freeze_tok)
 
     s1_init = Stage1DistillTrainer(
         student=student,
@@ -169,7 +194,22 @@ def main(argv=None) -> int:
     ).fit()
     logger.info("[Smoke 1/3] Stage 1 initial best_metric=%.4f", s1_init["best_metric"])
 
-    seg_model = HybridRIS.from_pretrained_clip(backend=backend)
+    seg_model = HybridRIS.from_pretrained_clip(
+        model_name=clip_name,
+        pretrained=clip_pretrained,
+        backend=backend,
+        freeze_stages=freeze_stages,
+        freeze_bn=freeze_bn,
+        freeze_token_embedding=freeze_tok,
+        num_q_heads=num_q_heads,
+        num_kv_heads=num_kv_heads,
+        text_hidden_dim=text_hidden_dim,
+        decoder_hidden_dim=decoder_hidden_dim,
+        fpn_dim=fpn_dim,
+        con_dim=con_dim,
+        max_seq_len=max_seq_len,
+        use_c2_skip=use_c2_skip,
+    )
     s2_init = Stage2SegTrainer(
         model=seg_model,
         train_loader=s2_train_loader,
@@ -186,19 +226,33 @@ def main(argv=None) -> int:
     ).fit()
     logger.info("[Smoke 1/3] Stage 2 initial best_oIoU=%.2f", s2_init["best_metric"])
 
-    # 2. Simulate session interruption by wiping local smoke checkpoints when HF upload is active
-    if upload and resolve_hf_token():
+    # 2. Simulate session interruption by wiping local smoke checkpoints only when HF upload succeeded
+    if upload and resolve_hf_token() and smoke_mgr.last_upload_ok:
         logger.info("[Smoke 2/3] Deleting local smoke checkpoints to test HF auto-resume...")
         shutil.rmtree(smoke_ckpt_dir, ignore_errors=True)
     else:
-        logger.info("[Smoke 2/3] Testing local resume from last.pt...")
+        logger.info(
+            "[Smoke 2/3] Testing local resume from last.pt (upload=%s, last_upload_ok=%s)...",
+            upload,
+            smoke_mgr.last_upload_ok,
+        )
 
     smoke_mgr_r = HFCheckpointManager(
         repo_id=s_hf.get("repo_id", "CBG6682/HybridRIS"),
         local_dir=smoke_ckpt_dir,
         enabled=bool(s_hf.get("enabled", True)),
     )
-    student_r = HybridVarlenTextEncoder(backend=backend)
+    student_r = HybridVarlenTextEncoder(
+        vocab_size=int(teacher.token_embedding.num_embeddings),
+        d_model=d_model,
+        embed_dim=int(teacher.embed_dim),
+        num_q_heads=num_q_heads,
+        num_kv_heads=num_kv_heads,
+        hidden_dim=text_hidden_dim,
+        max_seq_len=max_seq_len,
+        backend=backend,
+        freeze_token_embedding=freeze_tok,
+    )
     s1_resumed = Stage1DistillTrainer(
         student=student_r,
         teacher=teacher,
@@ -215,7 +269,22 @@ def main(argv=None) -> int:
     assert not s1_resumed["skipped"] and s1_resumed["history"][0]["epoch"] == int(s_train["stage1_epochs_resumed"])
     logger.info("[Smoke 2/3] Stage 1 resumed cleanly at Epoch %d.", s1_resumed["history"][0]["epoch"])
 
-    seg_model_r = HybridRIS.from_pretrained_clip(backend=backend)
+    seg_model_r = HybridRIS.from_pretrained_clip(
+        model_name=clip_name,
+        pretrained=clip_pretrained,
+        backend=backend,
+        freeze_stages=freeze_stages,
+        freeze_bn=freeze_bn,
+        freeze_token_embedding=freeze_tok,
+        num_q_heads=num_q_heads,
+        num_kv_heads=num_kv_heads,
+        text_hidden_dim=text_hidden_dim,
+        decoder_hidden_dim=decoder_hidden_dim,
+        fpn_dim=fpn_dim,
+        con_dim=con_dim,
+        max_seq_len=max_seq_len,
+        use_c2_skip=use_c2_skip,
+    )
     s2_resumed = Stage2SegTrainer(
         model=seg_model_r,
         train_loader=s2_train_loader,

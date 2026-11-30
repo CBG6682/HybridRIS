@@ -54,16 +54,17 @@ class DynamicMaskHead(nn.Module):
 
         dyn_params = self._run_mlp(t_in)
         w_mask = dyn_params[:, :-1]  # (N, C)
-        b_mask = dyn_params[:, -1:]  # (N, 1)
+        b_mask = dyn_params[:, -1:].to(dtype=w_mask.dtype)  # (N, 1)
+        f_mask = f_in.to(dtype=w_mask.dtype)
 
-        b_img = int(f_in.shape[0])
+        b_img = int(f_mask.shape[0])
         n_queries = int(t_in.shape[0])
 
         if not zero_copy:
-            f_vis_dup = f_in[query_to_img_idx]
+            f_vis_dup = f_mask[query_to_img_idx]
             mask_logits = torch.einsum("nc,nchw->nhw", w_mask, f_vis_dup) + b_mask.unsqueeze(-1)
         elif b_img == 1:
-            mask_logits = torch.einsum("nc,chw->nhw", w_mask, f_in[0]) + b_mask.unsqueeze(-1)
+            mask_logits = torch.einsum("nc,chw->nhw", w_mask, f_mask[0]) + b_mask.unsqueeze(-1)
         elif queries_per_image is not None and len(queries_per_image) == b_img:
             # Contiguous per-image slice avoids GPU->CPU nonzero sync and feature duplication.
             chunks = []
@@ -72,21 +73,22 @@ class DynamicMaskHead(nn.Module):
                 k = int(k_cnt)
                 w_b = w_mask[offset : offset + k]
                 b_b = b_mask[offset : offset + k]
-                chunks.append(torch.einsum("kc,chw->khw", w_b, f_in[b_idx]) + b_b.unsqueeze(-1))
+                chunks.append(torch.einsum("kc,chw->khw", w_b, f_mask[b_idx]) + b_b.unsqueeze(-1))
                 offset += k
             mask_logits = torch.cat(chunks, dim=0)
         else:
-            _, _, h_m, w_m = f_in.shape
+            _, _, h_m, w_m = f_mask.shape
             mask_logits = w_mask.new_empty((n_queries, h_m, w_m))
             for b_idx in range(b_img):
                 sel = (query_to_img_idx == b_idx).nonzero(as_tuple=True)[0]
                 if sel.numel() > 0:
                     mask_logits[sel] = (
-                        torch.einsum("kc,chw->khw", w_mask[sel], f_in[b_idx])
+                        torch.einsum("kc,chw->khw", w_mask[sel], f_mask[b_idx])
                         + b_mask[sel].unsqueeze(-1)
                     )
 
-        vis_con_feat = F.normalize(self.con_vis_proj(f_in).float(), dim=1)
+        f_con = f_vis.to(dtype=self.con_vis_proj.weight.dtype)
+        vis_con_feat = F.normalize(self.con_vis_proj(f_con).float(), dim=1)
         text_con_feat = F.normalize(linear_match_dtype(t_in, self.con_text_proj).float(), dim=-1)
 
         return {
