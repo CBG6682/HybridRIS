@@ -116,16 +116,23 @@ def collect_eval_image_ids(
     datasets_list: Sequence[str] = ("refcoco", "refcoco+", "refcocog"),
     cache_dir: Optional[str] = None,
     force_refresh: bool = False,
+    hf_repo_id: Optional[str] = None,
+    push_to_hf: bool = False,
 ) -> Set[int]:
     """
     Collect all COCO image_ids appearing in any val/test split across all datasets.
 
-    Checks filtered Parquet cache first before scanning raw HuggingFace datasets.
+    Checks local/HF filtered Parquet cache first before scanning raw HuggingFace datasets.
     """
+    del push_to_hf  # Upload happens in build_filtered_metadata_cache when building full cache.
     if data_dir is not None and not force_refresh:
-        parquet_eval = Path(data_dir) / "filtered_cache" / "eval_image_ids.parquet"
+        fc_dir = Path(data_dir) / "filtered_cache"
+        parquet_eval = fc_dir / "eval_image_ids.parquet"
         if parquet_eval.is_file():
-            return load_filtered_eval_ids_parquet(Path(data_dir) / "filtered_cache")
+            return load_filtered_eval_ids_parquet(fc_dir)
+        if hf_repo_id and _try_download_filtered_metadata_from_hf(fc_dir, hf_repo_id, _get_hf_token()):
+            if parquet_eval.is_file():
+                return load_filtered_eval_ids_parquet(fc_dir)
 
     cache_file = Path(data_dir) / "eval_image_ids.json" if data_dir is not None else None
     if cache_file is not None and cache_file.is_file() and not force_refresh:
