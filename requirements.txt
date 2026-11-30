@@ -4,6 +4,7 @@ open_clip_torch>=2.24.0
 huggingface_hub>=0.23.0
 hf_transfer>=0.1.6
 datasets>=2.18.0
+pyarrow>=14.0.0
 pycocotools>=2.0.7
 pyyaml>=6.0
 tqdm>=4.66.0

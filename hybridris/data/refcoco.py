@@ -14,6 +14,7 @@ from torch.utils.data import Dataset
 
 from hybridris.data.hf_download import (
     coco_train2014_filename,
+    load_filtered_ris_records_parquet,
     load_refcoco_hf_split,
     normalize_dataset_name,
     normalize_split_name,
@@ -346,6 +347,7 @@ class RefCOCODataset(Dataset):
         seed: int = 42,
         records: Optional[List[Dict[str, Any]]] = None,
         cache_dir: Optional[str] = None,
+        filtered_cache_dir: Optional[Union[str, Path]] = None,
     ) -> None:
         super().__init__()
         self.images_dir = Path(images_dir) if images_dir is not None else None
@@ -365,17 +367,30 @@ class RefCOCODataset(Dataset):
             excluded = exclude_image_ids or set()
             all_records = [dict(r) for r in records if int(r["image_id"]) not in excluded]
         else:
-            all_records = []
-            for ds_name in self.datasets:
-                hf_ds = load_refcoco_hf_split(ds_name, split, cache_dir=cache_dir)
-                all_records.extend(
-                    extract_refcoco_records(
-                        hf_ds,
-                        dataset_name=ds_name,
-                        split=split,
-                        exclude_image_ids=exclude_image_ids,
-                    )
+            fc_dir = (
+                Path(filtered_cache_dir)
+                if filtered_cache_dir is not None
+                else (self.images_dir.parent / "filtered_cache" if self.images_dir is not None else None)
+            )
+            if fc_dir is not None and (fc_dir / "ris_records.parquet").is_file():
+                all_records = load_filtered_ris_records_parquet(
+                    fc_dir,
+                    datasets_list=self.datasets,
+                    split=split,
+                    exclude_image_ids=exclude_image_ids,
                 )
+            else:
+                all_records = []
+                for ds_name in self.datasets:
+                    hf_ds = load_refcoco_hf_split(ds_name, split, cache_dir=cache_dir)
+                    all_records.extend(
+                        extract_refcoco_records(
+                            hf_ds,
+                            dataset_name=ds_name,
+                            split=split,
+                            exclude_image_ids=exclude_image_ids,
+                        )
+                    )
 
         if self.grouped:
             by_image: Dict[int, List[Dict[str, Any]]] = defaultdict(list)

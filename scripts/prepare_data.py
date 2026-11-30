@@ -19,8 +19,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--data-dir", type=str, default=None)
     parser.add_argument("--datasets", nargs="*", default=["refcoco", "refcoco+", "refcocog"])
     parser.add_argument("--max-images", type=int, default=None)
+    parser.add_argument("--hf-repo", type=str, default="CBG6682/HybridRIS")
     parser.add_argument("--no-captions", action="store_true")
     parser.add_argument("--no-images", action="store_true")
+    parser.add_argument("--no-upload", action="store_true")
     return parser
 
 
@@ -39,6 +41,8 @@ def main(argv=None) -> int:
         include_images=not args.no_images,
         max_images=args.max_images,
         datasets_list=tuple(args.datasets),
+        hf_repo_id=args.hf_repo,
+        push_to_hf=not args.no_upload,
     )
     logger.info("Dataset summary: %s", summary)
 

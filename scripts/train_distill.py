@@ -47,7 +47,9 @@ def run_distill(cfg: Dict[str, Any], device: Optional[str] = None) -> Dict[str, 
     from hybridris.data.coco_captions import DistillTextDataset
     from hybridris.data.collate import VarlenTextCollator
     from hybridris.data.hf_download import (
+        build_filtered_metadata_cache,
         collect_eval_image_ids,
+        load_filtered_distill_texts_parquet,
         load_refcoco_hf_split,
         prepare_coco_captions,
     )
@@ -66,31 +68,50 @@ def run_distill(cfg: Dict[str, Any], device: Optional[str] = None) -> Dict[str, 
     train_cfg = cfg["train"]
     hf_cfg = cfg["hf"]
 
-    data_dir = data_cfg.get("data_dir") or get_default_data_dir()
+    data_dir = Path(data_cfg.get("data_dir") or get_default_data_dir())
+    refcoco_datasets = data_cfg.get("refcoco_datasets", ("refcoco", "refcoco+", "refcocog"))
+    include_captions = bool(data_cfg.get("include_captions", True))
+    hf_repo_id = hf_cfg.get("repo_id", "CBG6682/HybridRIS")
+    push_to_hf = bool(hf_cfg.get("upload_checkpoints", True))
+
+    filtered_cache_dir = build_filtered_metadata_cache(
+        data_dir=data_dir,
+        include_captions=include_captions,
+        datasets_list=refcoco_datasets,
+        hf_repo_id=hf_repo_id,
+        push_to_hf=push_to_hf,
+    )
     eval_image_ids = collect_eval_image_ids(
         data_dir=data_dir,
-        datasets_list=data_cfg.get("refcoco_datasets", ("refcoco", "refcoco+", "refcocog")),
+        datasets_list=refcoco_datasets,
+        hf_repo_id=hf_repo_id,
+        push_to_hf=push_to_hf,
     )
 
-    captions_json = None
-    if data_cfg.get("include_captions", True):
+    captions_json = data_dir / "annotations" / "captions_train2014.json"
+    if include_captions and not (filtered_cache_dir / "distill_train_texts.parquet").is_file() and not captions_json.is_file():
         captions_json = prepare_coco_captions(data_dir)
 
     tok = CLIPVarlenTokenizer(model_name=model_cfg.get("clip_model_name", "RN50"))
     train_ds = DistillTextDataset(
         tokenizer=tok,
-        refcoco_datasets=data_cfg.get("refcoco_datasets", ("refcoco", "refcoco+", "refcocog")),
-        captions_json=captions_json,
+        refcoco_datasets=refcoco_datasets,
+        captions_json=captions_json if include_captions else None,
         exclude_image_ids=eval_image_ids,
         max_samples=data_cfg.get("max_train_samples"),
         seed=seed,
+        filtered_cache_dir=filtered_cache_dir,
+        split="train",
     )
 
-    val_hf = load_refcoco_hf_split("refcoco", "val")
-    val_recs = extract_refcoco_records(val_hf, "refcoco", "val")
+    if (filtered_cache_dir / "distill_val_texts.parquet").is_file():
+        val_texts = load_filtered_distill_texts_parquet(filtered_cache_dir, split="val")
+    else:
+        val_hf = load_refcoco_hf_split("refcoco", "val")
+        val_texts = [r["text"] for r in extract_refcoco_records(val_hf, "refcoco", "val")]
     val_ds = DistillTextDataset(
         tokenizer=tok,
-        texts=[r["text"] for r in val_recs],
+        texts=val_texts,
         max_samples=data_cfg.get("max_val_samples", 4096),
         seed=seed,
     )

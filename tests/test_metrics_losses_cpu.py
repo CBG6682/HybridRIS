@@ -1,5 +1,7 @@
 """CPU unit tests for losses, RIS metrics, evaluator, HF checkpoint manager, and trainers."""
 
+import io
+import logging
 import tempfile
 from pathlib import Path
 from typing import List
@@ -28,6 +30,7 @@ from hybridris.losses.seg_loss import (
 from hybridris.models.hybrid_ris import HybridRIS
 from hybridris.models.text_encoder import CLIPTeacherTextEncoder, HybridVarlenTextEncoder
 from hybridris.models.vision_backbone import DummyVisionBackbone
+from hybridris.utils.logging import SecretRedactingFilter, get_logger, redact_secrets
 
 
 def _mock_tokenize(texts: List[str]) -> torch.Tensor:
@@ -170,10 +173,36 @@ def test_ris_metric_meter_exact_oiou_miou_pr() -> None:
     assert stats["Pr@0.9"] == pytest.approx(0.0)
 
 
+def test_secret_redaction_filter(monkeypatch) -> None:
+    """Verify log filtering and secret redaction mask HF_TOKEN and hf_* values."""
+    fake_secret = "hf_" + "FakeTokenValueForUnitTestingOnly123456"
+    other_secret = "hf_" + "AnotherSecretTokenValue987654"
+    monkeypatch.setenv("HF_TOKEN", fake_secret)
+
+    masked = redact_secrets(f"auth failed for token={fake_secret} and bare {other_secret}")
+    assert fake_secret not in masked
+    assert other_secret not in masked
+    assert "***REDACTED***" in masked
+
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    test_logger = get_logger("hybridris.test_redact")
+    assert any(isinstance(f, SecretRedactingFilter) for f in test_logger.filters)
+    test_logger.handlers.clear()
+    test_logger.addHandler(handler)
+    test_logger.warning("Failed with token=%s", fake_secret)
+    output = stream.getvalue()
+    assert fake_secret not in output
+    assert "***REDACTED***" in output
+
+
 def test_stage1_and_stage2_local_resume_fallback_and_skip(monkeypatch) -> None:
     """Verify HFCheckpointManager token resolution, resume fallback, epoch continuation, and skip."""
+    monkeypatch.delenv("HUGGINGFACE_HUB_TOKEN", raising=False)
     monkeypatch.setenv("HF_TOKEN", "test_dummy_env_token")
-    assert resolve_hf_token() == "test_dummy_env_token"
+    resolved = resolve_hf_token()
+    if resolved != "test_dummy_env_token":
+        pytest.fail(f"Expected env HF_TOKEN precedence, got {redact_secrets(str(resolved))}")
     assert "py" in get_runtime_env_tag()
 
     tok = CLIPVarlenTokenizer(tokenize_fn=_mock_tokenize, eos_token_id=255)

@@ -1,17 +1,50 @@
-"""Logging setup and Kaggle/Colab/local runtime environment detection."""
+"""Logging setup with secret redaction and Kaggle/Colab/local runtime detection."""
 
 import logging
 import os
+import re
 import sys
+
+_HF_TOKEN_RE = re.compile(r"hf_[A-Za-z0-9]{10,}")
+
+
+def redact_secrets(text: str) -> str:
+    """Mask HuggingFace tokens in strings before logging or printing."""
+    if not text:
+        return text
+    masked = _HF_TOKEN_RE.sub("hf_***REDACTED***", text)
+    for env_key in ("HF_TOKEN", "HUGGINGFACE_HUB_TOKEN"):
+        val = os.environ.get(env_key, "").strip()
+        if len(val) >= 8 and val in masked:
+            masked = masked.replace(val, "***REDACTED***")
+    return masked
+
+
+class SecretRedactingFilter(logging.Filter):
+    """Logging filter that strips HF tokens from log records and tracebacks."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            formatted = record.getMessage()
+        except Exception:
+            formatted = str(record.msg)
+        record.msg = redact_secrets(formatted)
+        record.args = None
+        if record.exc_text:
+            record.exc_text = redact_secrets(record.exc_text)
+        return True
 
 
 def get_logger(name: str = "hybridris", level: int = logging.INFO) -> logging.Logger:
-    """Return an idempotent stdout logger."""
+    """Return an idempotent stdout logger with secret redaction enabled."""
     logger = logging.getLogger(name)
     logger.setLevel(level)
+    if not any(isinstance(f, SecretRedactingFilter) for f in logger.filters):
+        logger.addFilter(SecretRedactingFilter())
     if not logger.handlers:
         handler = logging.StreamHandler(sys.stdout)
         handler.setLevel(level)
+        handler.addFilter(SecretRedactingFilter())
         formatter = logging.Formatter(
             fmt="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
@@ -42,6 +75,8 @@ def get_default_data_dir() -> str:
 
 
 __all__ = [
+    "redact_secrets",
+    "SecretRedactingFilter",
     "get_logger",
     "detect_runtime_env",
     "get_default_data_dir",

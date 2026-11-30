@@ -39,7 +39,12 @@ def main(argv=None) -> int:
 
     from hybridris.data.coco_captions import DistillTextDataset
     from hybridris.data.collate import VarlenRISCollator, VarlenTextCollator
-    from hybridris.data.hf_download import collect_eval_image_ids, load_refcoco_hf_split, prepare_all_datasets
+    from hybridris.data.hf_download import (
+        collect_eval_image_ids,
+        load_filtered_distill_texts_parquet,
+        load_refcoco_hf_split,
+        prepare_all_datasets,
+    )
     from hybridris.data.refcoco import CLIPVarlenTokenizer, RefCOCODataset, extract_refcoco_records, unletterbox_logits
     from hybridris.engine.evaluator import compute_mask_iou, evaluate_ris_model
     from hybridris.engine.hf_checkpoint import HFCheckpointManager, resolve_hf_token
@@ -57,26 +62,39 @@ def main(argv=None) -> int:
         cfg["hf"]["upload_checkpoints"] = False
 
     dev = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
-    data_dir = Path(args.data_dir or cfg["data"].get("data_dir") or get_default_data_dir())
-    if not (data_dir / "train2014").is_dir() or not (data_dir / "annotations" / "captions_train2014.json").is_file():
-        prepare_all_datasets(data_dir=data_dir, include_captions=True, include_images=True)
-
     s_data = cfg["data"]
     s_model = cfg["model"]
     s_train = cfg["train"]
     s_hf = cfg["hf"]
     upload = bool(s_hf.get("upload_checkpoints", True))
+    hf_repo_id = s_hf.get("repo_id", "CBG6682/HybridRIS")
+
+    data_dir = Path(args.data_dir or s_data.get("data_dir") or get_default_data_dir())
+    filtered_cache_dir = data_dir / "filtered_cache"
+    if not (data_dir / "train2014").is_dir() or not (filtered_cache_dir / "distill_train_texts.parquet").is_file():
+        prepare_all_datasets(
+            data_dir=data_dir,
+            include_captions=True,
+            include_images=True,
+            hf_repo_id=hf_repo_id,
+            push_to_hf=upload,
+        )
+
     backend = s_model.get("backend", "kernel") if dev.type == "cuda" else "pytorch_varlen"
 
     smoke_ckpt_dir = Path(s_train.get("checkpoints_dir", "./checkpoints_smoke"))
     shutil.rmtree(smoke_ckpt_dir, ignore_errors=True)
     smoke_mgr = HFCheckpointManager(
-        repo_id=s_hf.get("repo_id", "CBG6682/HybridRIS"),
+        repo_id=hf_repo_id,
         local_dir=smoke_ckpt_dir,
         enabled=bool(s_hf.get("enabled", True)),
     )
 
-    eval_ids = collect_eval_image_ids(data_dir=data_dir)
+    eval_ids = collect_eval_image_ids(
+        data_dir=data_dir,
+        hf_repo_id=hf_repo_id,
+        push_to_hf=upload,
+    )
     tok = CLIPVarlenTokenizer(s_model.get("clip_model_name", "RN50"))
 
     s1_train_ds = DistillTextDataset(
@@ -85,11 +103,17 @@ def main(argv=None) -> int:
         captions_json=data_dir / "annotations" / "captions_train2014.json",
         exclude_image_ids=eval_ids,
         max_samples=int(s_data["max_distill_train_samples"]),
+        filtered_cache_dir=filtered_cache_dir,
+        split="train",
     )
-    val_recs = extract_refcoco_records(load_refcoco_hf_split("refcoco", "val"), "refcoco", "val")
+    if (filtered_cache_dir / "distill_val_texts.parquet").is_file():
+        val_texts = load_filtered_distill_texts_parquet(filtered_cache_dir, split="val")
+    else:
+        val_recs = extract_refcoco_records(load_refcoco_hf_split("refcoco", "val"), "refcoco", "val")
+        val_texts = [r["text"] for r in val_recs]
     s1_val_ds = DistillTextDataset(
         tokenizer=tok,
-        texts=[r["text"] for r in val_recs],
+        texts=val_texts,
         max_samples=int(s_data["max_distill_val_samples"]),
     )
     s1_train_loader = DataLoader(s1_train_ds, batch_size=int(s_data["distill_batch_size"]), shuffle=True, collate_fn=VarlenTextCollator())

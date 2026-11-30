@@ -73,10 +73,22 @@ def run_train_seg(
 
     data_dir = Path(data_cfg.get("data_dir") or get_default_data_dir())
     images_dir = data_dir / "train2014"
+    hf_repo_id = hf_cfg.get("repo_id", "CBG6682/HybridRIS")
+    push_to_hf = bool(hf_cfg.get("upload_checkpoints", True))
     if not images_dir.is_dir() or not any(images_dir.iterdir()):
-        prepare_all_datasets(data_dir=data_dir, include_captions=False, include_images=True)
+        prepare_all_datasets(
+            data_dir=data_dir,
+            include_captions=False,
+            include_images=True,
+            hf_repo_id=hf_repo_id,
+            push_to_hf=push_to_hf,
+        )
 
-    eval_image_ids = collect_eval_image_ids(data_dir=data_dir)
+    eval_image_ids = collect_eval_image_ids(
+        data_dir=data_dir,
+        hf_repo_id=hf_repo_id,
+        push_to_hf=push_to_hf,
+    )
     tok = CLIPVarlenTokenizer(model_name=model_cfg.get("clip_model_name", "RN50"))
 
     train_ds = RefCOCODataset(

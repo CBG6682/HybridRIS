@@ -7,7 +7,11 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Union
 
 from torch.utils.data import Dataset
 
-from hybridris.data.hf_download import load_refcoco_hf_split, normalize_dataset_name
+from hybridris.data.hf_download import (
+    load_filtered_distill_texts_parquet,
+    load_refcoco_hf_split,
+    normalize_dataset_name,
+)
 from hybridris.data.refcoco import CLIPVarlenTokenizer, extract_refcoco_records
 
 
@@ -43,6 +47,8 @@ class DistillTextDataset(Dataset):
         seed: int = 42,
         texts: Optional[Sequence[str]] = None,
         cache_dir: Optional[str] = None,
+        filtered_cache_dir: Optional[Union[str, Path]] = None,
+        split: str = "train",
     ) -> None:
         super().__init__()
         self.tokenizer = tokenizer if tokenizer is not None else CLIPVarlenTokenizer()
@@ -52,20 +58,33 @@ class DistillTextDataset(Dataset):
         if texts is not None:
             raw_texts.extend(str(t).strip() for t in texts)
         else:
-            for ds_name in refcoco_datasets:
-                ds_key = normalize_dataset_name(ds_name)
-                hf_ds = load_refcoco_hf_split(ds_key, "train", cache_dir=cache_dir)
-                recs = extract_refcoco_records(
-                    hf_ds,
-                    dataset_name=ds_key,
-                    split="train",
-                    exclude_image_ids=exclude_image_ids,
+            fc_dir = (
+                Path(filtered_cache_dir)
+                if filtered_cache_dir is not None
+                else (
+                    Path(captions_json).parent.parent / "filtered_cache"
+                    if captions_json is not None
+                    else None
                 )
-                raw_texts.extend(r["text"] for r in recs)
-            if captions_json is not None:
-                raw_texts.extend(
-                    load_coco_caption_texts(captions_json, exclude_image_ids=exclude_image_ids)
-                )
+            )
+            pq_name = "distill_train_texts.parquet" if split == "train" else "distill_val_texts.parquet"
+            if fc_dir is not None and (fc_dir / pq_name).is_file():
+                raw_texts.extend(load_filtered_distill_texts_parquet(fc_dir, split=split))
+            else:
+                for ds_name in refcoco_datasets:
+                    ds_key = normalize_dataset_name(ds_name)
+                    hf_ds = load_refcoco_hf_split(ds_key, "train", cache_dir=cache_dir)
+                    recs = extract_refcoco_records(
+                        hf_ds,
+                        dataset_name=ds_key,
+                        split="train",
+                        exclude_image_ids=exclude_image_ids,
+                    )
+                    raw_texts.extend(r["text"] for r in recs)
+                if captions_json is not None:
+                    raw_texts.extend(
+                        load_coco_caption_texts(captions_json, exclude_image_ids=exclude_image_ids)
+                    )
 
         # Deduplicate while preserving deterministic order.
         seen: Set[str] = set()

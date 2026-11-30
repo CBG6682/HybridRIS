@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
 
-from hybridris.utils.logging import get_logger
+from hybridris.utils.logging import get_logger, redact_secrets
 
 logger = get_logger(__name__)
 
@@ -15,10 +15,14 @@ def resolve_hf_token(explicit_token: Optional[str] = None) -> Optional[str]:
     """
     Resolve HF_TOKEN dynamically without hardcoding secrets.
 
-    Priority: explicit argument -> Kaggle Secrets -> Colab Secrets -> environment variables.
+    Priority: explicit argument -> environment variables -> Kaggle Secrets -> Colab Secrets.
     """
     if explicit_token and explicit_token.strip():
         return explicit_token.strip()
+
+    env_tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN")
+    if env_tok and env_tok.strip():
+        return env_tok.strip()
 
     try:
         from kaggle_secrets import UserSecretsClient  # type: ignore
@@ -38,9 +42,6 @@ def resolve_hf_token(explicit_token: Optional[str] = None) -> Optional[str]:
     except Exception:
         pass
 
-    env_tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN")
-    if env_tok and env_tok.strip():
-        return env_tok.strip()
     return None
 
 
@@ -106,7 +107,7 @@ class HFCheckpointManager:
             )
             return True
         except Exception as exc:
-            logger.warning("Failed to ensure HuggingFace repo %s: %s", self.repo_id, exc)
+            logger.warning("Failed to ensure HuggingFace repo %s: %s", self.repo_id, redact_secrets(str(exc)))
             return False
 
     def save_checkpoint(
@@ -141,7 +142,7 @@ class HFCheckpointManager:
                 )
                 logger.info("Uploaded checkpoint to hf://%s/%s", self.repo_id, remote)
             except Exception as exc:
-                logger.warning("HuggingFace checkpoint upload failed (%s): %s", filename, exc)
+                logger.warning("HuggingFace checkpoint upload failed (%s): %s", filename, redact_secrets(str(exc)))
 
         return target_path
 
@@ -175,7 +176,7 @@ class HFCheckpointManager:
             logger.info("Downloaded checkpoint hf://%s/%s -> %s", self.repo_id, remote, target_path)
             return target_path
         except Exception as exc:
-            logger.info("Remote checkpoint %s/%s not available (%s)", stage_prefix, filename, exc)
+            logger.info("Remote checkpoint %s/%s not available (%s)", stage_prefix, filename, redact_secrets(str(exc)))
             return None
 
     def load_last_for_resume(
@@ -213,7 +214,7 @@ class HFCheckpointManager:
             )
             return payload
         except Exception as exc:
-            logger.warning("Failed to load %s (%s); starting fresh.", ckpt_path, exc)
+            logger.warning("Failed to load %s (%s); starting fresh.", ckpt_path, redact_secrets(str(exc)))
             return None
 
     def download_wheels_for_env(
@@ -250,7 +251,7 @@ class HFCheckpointManager:
                 logger.info("Fetched %d cached wheel(s) for %s", len(downloaded), tag)
             return downloaded
         except Exception as exc:
-            logger.info("Could not fetch wheels for %s (%s)", tag, exc)
+            logger.info("Could not fetch wheels for %s (%s)", tag, redact_secrets(str(exc)))
             return []
 
     def upload_wheels_for_env(
@@ -285,7 +286,7 @@ class HFCheckpointManager:
                 uploaded.append(remote)
                 logger.info("Uploaded wheel to hf://%s/%s", self.repo_id, remote)
         except Exception as exc:
-            logger.warning("Failed to upload wheels for %s: %s", tag, exc)
+            logger.warning("Failed to upload wheels for %s: %s", tag, redact_secrets(str(exc)))
         return uploaded
 
 
