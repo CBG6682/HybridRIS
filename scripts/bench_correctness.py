@@ -1,6 +1,7 @@
 """CLI runner for CUDA kernel vs PyTorch correctness verification."""
 
 import argparse
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -8,6 +9,17 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+
+def _load_cuda_correctness_runner():
+    """Load run_all_cuda_correctness directly from REPO_ROOT/tests/test_cuda_correctness.py."""
+    module_path = REPO_ROOT / "tests" / "test_cuda_correctness.py"
+    spec = importlib.util.spec_from_file_location("hybridris_test_cuda_correctness", module_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load CUDA correctness suite from {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.run_all_cuda_correctness
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -37,7 +49,8 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     import torch
-    from tests.test_cuda_correctness import run_all_cuda_correctness
+
+    run_all_cuda_correctness = _load_cuda_correctness_runner()
 
     if args.device.startswith("cuda") and not torch.cuda.is_available():
         print("[ERROR] CUDA GPU is not available on this machine.", file=sys.stderr)
