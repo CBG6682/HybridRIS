@@ -17,6 +17,7 @@ from hybridris.data.refcoco import (
     CLIPVarlenTokenizer,
     RefCOCODataset,
     compute_letterbox_params,
+    extract_category_id,
     extract_refcoco_records,
     letterbox_image,
     letterbox_mask,
@@ -311,3 +312,88 @@ def test_config_merge_and_cli_overrides() -> None:
     assert merged["model"]["gqa"]["h_kv"] == 8
     assert merged["train"]["amp"] is True
     assert merged["train"]["epochs"] == 15
+
+
+def test_extract_category_id_instance_diverse_sampling_and_weights() -> None:
+    """Verify category_id extraction, sibling same-class query sampling, and sample weights."""
+    assert extract_category_id({"category_id": 17, "area": 100}) == 17
+    assert extract_category_id('{"id": 1, "category_id": 42, "bbox": [0,0,1,1]}') == 42
+    assert extract_category_id([{"category_id": 9}]) == 9
+    assert extract_category_id("{}") == -1
+
+    tok = CLIPVarlenTokenizer(tokenize_fn=_mock_tokenize, eos_token_id=49407)
+    img = Image.new("RGB", (64, 64), color=(10, 20, 30))
+    m1 = np.zeros((64, 64), dtype=np.uint8)
+    m1[:, :20] = 1
+    m2 = np.zeros((64, 64), dtype=np.uint8)
+    m2[:, 22:42] = 1
+    m3 = np.zeros((64, 64), dtype=np.uint8)
+    m3[:, 44:] = 1
+
+    # Image 1: 2 same-class objects (category_id=28 -> ann 101 & 102 with 3 paraphrases each) + 1 diff class (cat=1)
+    # Image 2: 2 different-class objects (cat=5, cat=6)
+    # Image 3: 1 single-instance object (cat=7)
+    records = []
+    for p in range(3):
+        records.append({
+            "image_id": 1, "ann_id": 101, "ref_id": 101,
+            "raw_anns": json.dumps({"category_id": 28}),
+            "text": f"left bag {p}", "pil_image": img, "mask_array": m1,
+        })
+        records.append({
+            "image_id": 1, "ann_id": 102, "ref_id": 102,
+            "raw_anns": json.dumps({"category_id": 28}),
+            "text": f"second bag {p}", "pil_image": img, "mask_array": m2,
+        })
+    records.append({
+        "image_id": 1, "ann_id": 103, "ref_id": 103,
+        "raw_anns": json.dumps({"category_id": 1}),
+        "text": "person", "pil_image": img, "mask_array": m3,
+    })
+    records.append({
+        "image_id": 2, "ann_id": 201, "ref_id": 201,
+        "raw_anns": json.dumps({"category_id": 5}),
+        "text": "chair", "pil_image": img, "mask_array": m1,
+    })
+    records.append({
+        "image_id": 2, "ann_id": 202, "ref_id": 202,
+        "raw_anns": json.dumps({"category_id": 6}),
+        "text": "table", "pil_image": img, "mask_array": m2,
+    })
+    records.append({
+        "image_id": 3, "ann_id": 301, "ref_id": 301,
+        "raw_anns": json.dumps({"category_id": 7}),
+        "text": "single dog", "pil_image": img, "mask_array": m1,
+    })
+
+    ds = RefCOCODataset(
+        datasets=("refcoco",),
+        split="train",
+        tokenizer=tok,
+        img_size=64,
+        mask_size=16,
+        grouped=True,
+        max_queries_per_image=2,
+        is_train=True,
+        instance_diverse_sampling=True,
+        records=records,
+    )
+    summary = ds.get_group_summary()
+    assert summary == {
+        "total_items": 3,
+        "same_class_items": 1,
+        "multi_instance_items": 2,
+        "single_instance_items": 1,
+    }
+    weights = ds.get_sample_weights(same_class_weight=2.5, multi_instance_weight=1.2, single_instance_weight=1.0)
+    assert weights == [2.5, 1.2, 1.0]
+
+    # When max_queries_per_image=2 on image 1, sibling same-class ann_ids (101, 102) must both be sampled together.
+    item0 = ds[0]
+    assert set(item0["ann_ids"].tolist()) == {101, 102}
+    assert item0["category_ids"].tolist() == [28, 28]
+
+    collator = VarlenRISCollator(include_padded=False)
+    batch = collator([item0, ds[2]])
+    assert "category_ids" in batch
+    assert batch["category_ids"].tolist() == [28, 28, 7]

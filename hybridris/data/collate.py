@@ -69,6 +69,8 @@ class VarlenRISCollator:
         all_masks: List[torch.Tensor] = []
         all_ann_ids: List[torch.Tensor] = []
         all_ref_ids: List[torch.Tensor] = []
+        has_category_ids = all("category_ids" in item for item in batch)
+        all_category_ids: List[torch.Tensor] = []
         image_ids: List[int] = []
         letterbox_params: List[Dict[str, Any]] = []
         orig_masks: List[Any] = []
@@ -82,6 +84,8 @@ class VarlenRISCollator:
             all_masks.append(item["masks"])
             all_ann_ids.append(item["ann_ids"])
             all_ref_ids.append(item["ref_ids"])
+            if has_category_ids:
+                all_category_ids.append(item["category_ids"])
             image_ids.append(int(item["image_id"]))
             letterbox_params.append(item["letterbox_params"])
             if self.include_clip77:
@@ -110,6 +114,8 @@ class VarlenRISCollator:
             "letterbox_params": letterbox_params,
             "texts": all_texts,
         }
+        if has_category_ids:
+            out["category_ids"] = torch.cat(all_category_ids, dim=0).contiguous()
         if has_orig_masks:
             out["orig_masks"] = orig_masks
 

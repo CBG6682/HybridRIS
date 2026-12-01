@@ -2,6 +2,7 @@
 
 import json
 import random
+import re
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
@@ -136,6 +137,33 @@ def unletterbox_logits(
     ).squeeze(1)
 
     return restored.squeeze(0) if was_2d else restored
+
+
+_CATEGORY_ID_RE = re.compile(r'"category_id"\s*:\s*(-?\d+)')
+
+
+def extract_category_id(raw_anns: Any, fallback: int = -1) -> int:
+    """Extract integer COCO category_id from dict, list, or JSON string annotations."""
+    if raw_anns is None:
+        return int(fallback)
+    if isinstance(raw_anns, dict):
+        val = raw_anns.get("category_id")
+        return int(val) if val is not None else int(fallback)
+    if isinstance(raw_anns, list):
+        if raw_anns and isinstance(raw_anns[0], dict):
+            val = raw_anns[0].get("category_id")
+            return int(val) if val is not None else int(fallback)
+        return int(fallback)
+    if isinstance(raw_anns, str):
+        m = _CATEGORY_ID_RE.search(raw_anns)
+        if m:
+            return int(m.group(1))
+        if "category_id" in raw_anns:
+            try:
+                return extract_category_id(json.loads(raw_anns), fallback=fallback)
+            except Exception:
+                return int(fallback)
+    return int(fallback)
 
 
 def decode_coco_segmentation(
@@ -362,6 +390,8 @@ class RefCOCODataset(Dataset):
         records: Optional[List[Dict[str, Any]]] = None,
         cache_dir: Optional[str] = None,
         filtered_cache_dir: Optional[Union[str, Path]] = None,
+        instance_diverse_sampling: bool = False,
+        filter_same_class_only: bool = False,
     ) -> None:
         super().__init__()
         self.images_dir = Path(images_dir) if images_dir is not None else None
@@ -375,6 +405,8 @@ class RefCOCODataset(Dataset):
         self.is_train = bool(is_train)
         self.return_orig_masks = bool(return_orig_masks)
         self.seed = int(seed)
+        self.instance_diverse_sampling = bool(instance_diverse_sampling)
+        self.filter_same_class_only = bool(filter_same_class_only)
         self._rng = random.Random(self.seed)
 
         if records is not None:
@@ -406,6 +438,12 @@ class RefCOCODataset(Dataset):
                         )
                     )
 
+        for rec in all_records:
+            if rec.get("category_id") is None:
+                rec["category_id"] = extract_category_id(rec.get("raw_anns"), fallback=-1)
+            else:
+                rec["category_id"] = int(rec["category_id"])
+
         if self.grouped:
             by_image: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
             for rec in all_records:
@@ -414,6 +452,36 @@ class RefCOCODataset(Dataset):
         else:
             self.items = [[rec] for rec in all_records]
 
+        self.item_stats: List[Dict[str, Any]] = []
+        for group in self.items:
+            ann_to_cat: Dict[int, int] = {}
+            for rec in group:
+                aid = int(rec["ann_id"])
+                if aid not in ann_to_cat:
+                    ann_to_cat[aid] = int(rec.get("category_id", -1))
+            cat_to_anns: Dict[int, Set[int]] = defaultdict(set)
+            for aid, cid in ann_to_cat.items():
+                if cid >= 0:
+                    cat_to_anns[cid].add(aid)
+            same_class_cats = sorted(c for c, anns in cat_to_anns.items() if len(anns) >= 2)
+            self.item_stats.append(
+                {
+                    "num_anns": len(ann_to_cat),
+                    "has_same_class_distractors": len(same_class_cats) > 0,
+                    "same_class_cats": same_class_cats,
+                }
+            )
+
+        if self.filter_same_class_only and self.grouped:
+            kept_pairs = [
+                (grp, st)
+                for grp, st in zip(self.items, self.item_stats)
+                if st["has_same_class_distractors"]
+            ]
+            if kept_pairs:
+                self.items = [p[0] for p in kept_pairs]
+                self.item_stats = [p[1] for p in kept_pairs]
+
         if max_samples is not None and len(self.items) > int(max_samples):
             rng_sub = random.Random(self.seed)
             indices = list(range(len(self.items)))
@@ -421,6 +489,104 @@ class RefCOCODataset(Dataset):
                 rng_sub.shuffle(indices)
             indices = sorted(indices[: int(max_samples)])
             self.items = [self.items[i] for i in indices]
+            self.item_stats = [self.item_stats[i] for i in indices]
+
+    def get_group_summary(self) -> Dict[str, int]:
+        """Return counts of single-instance, multi-instance, and same-class distractor groups."""
+        same_cls = sum(1 for st in self.item_stats if st["has_same_class_distractors"])
+        multi_inst = sum(1 for st in self.item_stats if st["num_anns"] >= 2)
+        total = len(self.items)
+        return {
+            "total_items": total,
+            "same_class_items": same_cls,
+            "multi_instance_items": multi_inst,
+            "single_instance_items": total - multi_inst,
+        }
+
+    def get_sample_weights(
+        self,
+        same_class_weight: float = 1.0,
+        multi_instance_weight: float = 1.0,
+        single_instance_weight: float = 1.0,
+    ) -> List[float]:
+        """Compute per-item sampling weights emphasizing multi-instance / same-class images."""
+        weights: List[float] = []
+        for st in self.item_stats:
+            if st["has_same_class_distractors"]:
+                weights.append(float(same_class_weight))
+            elif st["num_anns"] >= 2:
+                weights.append(float(multi_instance_weight))
+            else:
+                weights.append(float(single_instance_weight))
+        return weights
+
+    def _select_instance_diverse(self, group: List[Dict[str, Any]], k: int) -> List[Dict[str, Any]]:
+        """Select up to k queries prioritizing sibling instances sharing the same COCO category."""
+        by_ann_indices: Dict[int, List[int]] = defaultdict(list)
+        ann_to_cat: Dict[int, int] = {}
+        for idx, rec in enumerate(group):
+            aid = int(rec["ann_id"])
+            by_ann_indices[aid].append(idx)
+            if aid not in ann_to_cat:
+                ann_to_cat[aid] = int(rec.get("category_id", -1))
+
+        cat_to_anns: Dict[int, List[int]] = defaultdict(list)
+        for aid, cid in ann_to_cat.items():
+            if cid >= 0:
+                cat_to_anns[cid].append(aid)
+
+        same_class_cats = [c for c, anns in cat_to_anns.items() if len(anns) >= 2]
+        self._rng.shuffle(same_class_cats)
+        same_class_ann_set = {aid for c in same_class_cats for aid in cat_to_anns[c]}
+        other_anns = [aid for aid in by_ann_indices if aid not in same_class_ann_set]
+        self._rng.shuffle(other_anns)
+
+        selected: List[Dict[str, Any]] = []
+        used_indices: Set[int] = set()
+
+        for cid in same_class_cats:
+            anns = list(cat_to_anns[cid])
+            self._rng.shuffle(anns)
+            for aid in anns:
+                if len(selected) >= k:
+                    break
+                chosen_idx = self._rng.choice(by_ann_indices[aid])
+                selected.append(group[chosen_idx])
+                used_indices.add(chosen_idx)
+            if len(selected) >= k:
+                break
+
+        if len(selected) < k:
+            for aid in other_anns:
+                if len(selected) >= k:
+                    break
+                chosen_idx = self._rng.choice(by_ann_indices[aid])
+                selected.append(group[chosen_idx])
+                used_indices.add(chosen_idx)
+
+        if len(selected) < k:
+            same_unused = [
+                idx
+                for idx, rec in enumerate(group)
+                if idx not in used_indices and int(rec["ann_id"]) in same_class_ann_set
+            ]
+            self._rng.shuffle(same_unused)
+            for idx in same_unused:
+                if len(selected) >= k:
+                    break
+                selected.append(group[idx])
+                used_indices.add(idx)
+
+        if len(selected) < k:
+            rem_unused = [idx for idx in range(len(group)) if idx not in used_indices]
+            self._rng.shuffle(rem_unused)
+            for idx in rem_unused:
+                if len(selected) >= k:
+                    break
+                selected.append(group[idx])
+                used_indices.add(idx)
+
+        return selected
 
     def __len__(self) -> int:
         return len(self.items)
@@ -444,7 +610,10 @@ class RefCOCODataset(Dataset):
         group = self.items[idx]
         if self.grouped and self.max_queries_per_image is not None and len(group) > self.max_queries_per_image:
             if self.is_train:
-                selected = self._rng.sample(group, self.max_queries_per_image)
+                if self.instance_diverse_sampling:
+                    selected = self._select_instance_diverse(group, int(self.max_queries_per_image))
+                else:
+                    selected = self._rng.sample(group, self.max_queries_per_image)
             else:
                 selected = group[: self.max_queries_per_image]
         else:
@@ -463,6 +632,7 @@ class RefCOCODataset(Dataset):
         orig_masks: List[np.ndarray] = []
         ann_ids: List[int] = []
         ref_ids: List[int] = []
+        category_ids: List[int] = []
 
         for rec in selected:
             text = rec["text"]
@@ -471,6 +641,10 @@ class RefCOCODataset(Dataset):
             clip77_ids_list.append(self.tokenizer.encode_clip77(text))
             ann_ids.append(int(rec["ann_id"]))
             ref_ids.append(int(rec.get("ref_id", rec["ann_id"])))
+            raw_cat = rec.get("category_id")
+            category_ids.append(
+                int(raw_cat) if raw_cat is not None else extract_category_id(rec.get("raw_anns"), fallback=-1)
+            )
 
             raw_mask = self._decode_mask(rec, orig_h=orig_h, orig_w=orig_w)
             if self.return_orig_masks:
@@ -485,6 +659,7 @@ class RefCOCODataset(Dataset):
             "masks": torch.from_numpy(np.stack(target_masks, axis=0)).float(),
             "ann_ids": torch.tensor(ann_ids, dtype=torch.int64),
             "ref_ids": torch.tensor(ref_ids, dtype=torch.int64),
+            "category_ids": torch.tensor(category_ids, dtype=torch.int64),
             "image_id": int(first["image_id"]),
             "letterbox_params": lb_params,
         }
@@ -501,6 +676,7 @@ __all__ = [
     "image_to_clip_tensor",
     "letterbox_mask",
     "unletterbox_logits",
+    "extract_category_id",
     "decode_coco_segmentation",
     "CLIPVarlenTokenizer",
     "extract_refcoco_records",

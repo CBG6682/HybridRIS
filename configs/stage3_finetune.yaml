@@ -1,0 +1,82 @@
+# Stage 3: Light Full-Unfreeze Calibration Fine-Tuning (Same-Class Distractor Suppression + EMA)
+
+seed: 42
+
+hf:
+  repo_id: "CBG6682/HybridRIS"
+  enabled: true
+  upload_checkpoints: true
+  stage_prefix: "stage3"
+  stage1_prefix: null
+  init_from_prefix: "stage2"
+  init_from_filename: "last.pt"
+
+data:
+  data_dir: null  # Auto-resolves (/tmp/hybridris_data on Kaggle, /content/hybridris_data on Colab)
+  train_datasets: ["refcoco", "refcoco+", "refcocog"]
+  val_datasets: ["refcoco", "refcoco+", "refcocog"]
+  val_split: "val"
+  img_size: 416
+  mask_size: 104
+  grouped: true
+  max_queries_per_image: 8
+  instance_diverse_sampling: true
+  same_class_oversample_weight: 2.5
+  multi_instance_oversample_weight: 1.2
+  single_instance_weight: 1.0
+  epoch_num_samples: 14000
+  batch_images: 4
+  val_batch_images: 8
+  num_workers: 2
+  max_train_images: null
+  max_val_images: null
+
+model:
+  arch: "hybrid_ris"
+  clip_model_name: "RN50"
+  clip_pretrained: "openai"
+  freeze_stages: -1
+  freeze_bn: true
+  freeze_token_embedding: false
+  grad_checkpointing: true
+  d_model: 512
+  fpn_dim: 256
+  con_dim: 256
+  num_q_heads: 8
+  num_kv_heads: 4
+  text_hidden_dim: 1536
+  decoder_hidden_dim: 1536
+  max_seq_len: 512
+  use_c2_skip: true
+  backend: "kernel"
+
+loss:
+  lambda_bce: 1.0
+  lambda_dice: 1.0
+  lambda_con: 0.1
+  lambda_inter: 0.05
+  lambda_intra_con: 0.10
+  same_class_margin: 0.10
+  lambda_distract: 0.50
+  distract_focal_gamma: 1.0
+  distract_other_class_weight: 0.20
+  lambda_boundary: 0.25
+  temperature: 0.07
+
+train:
+  epochs: 5
+  vision_early_lr: 2.0e-6
+  backbone_lr: 5.0e-6
+  text_lr: 5.0e-6
+  token_embed_lr: 2.0e-6
+  head_lr: 2.0e-5
+  weight_decay: 0.01
+  warmup_ratio: 0.10
+  grad_accum_steps: 4
+  max_grad_norm: 0.5
+  ema_decay: 0.997
+  eval_baseline_before_train: true
+  eval_threshold: 0.5
+  use_amp: true
+  resume_from_last: true
+  checkpoints_dir: "./checkpoints"

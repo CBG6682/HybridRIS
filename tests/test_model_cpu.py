@@ -376,3 +376,82 @@ def test_clip_transformer_layout_detection() -> None:
     assert t_oai["h_padded"].shape == (4, 11, 64)
     assert w_oai.shape == (4, 11, 64)
     assert s_oai.shape == (4, 64)
+
+
+def test_full_unfreeze_bn_locked_and_3tier_param_groups() -> None:
+    """Verify freeze_stages=-1 full unfreeze, BN eval lock, grad checkpointing, and 3-tier param groups."""
+    vision = DummyVisionBackbone(
+        out_channels=(32, 64, 128, 256),
+        freeze_stages=-1,
+        freeze_bn=True,
+        grad_checkpointing=True,
+    )
+    text_enc = HybridVarlenTextEncoder(
+        vocab_size=256,
+        d_model=128,
+        embed_dim=128,
+        num_macro_blocks=1,
+        delta_per_block=1,
+        num_q_heads=2,
+        num_kv_heads=1,
+        hidden_dim=256,
+        chunk_size=16,
+        conv_size=4,
+        max_seq_len=64,
+        backend="pytorch_varlen",
+        freeze_token_embedding=False,
+    )
+    model = HybridRIS(
+        vision_backbone=vision,
+        text_encoder=text_enc,
+        fpn_dim=64,
+        d_model=128,
+        num_q_heads=2,
+        num_kv_heads=1,
+        decoder_hidden_dim=256,
+        con_dim=64,
+        max_seq_len=64,
+        use_c2_skip=True,
+        backend="pytorch_varlen",
+    )
+    model.train()
+
+    bb = model.vision_backbone
+    assert all(p.requires_grad for p in bb.parameters())
+    assert all(p.requires_grad for p in model.text_encoder.parameters())
+    for m in bb.modules():
+        if isinstance(m, nn.BatchNorm2d):
+            assert not m.training
+
+    groups = model.get_param_groups(
+        backbone_lr=5e-6,
+        head_lr=2e-5,
+        weight_decay=0.01,
+        vision_early_lr=2e-6,
+        text_lr=5e-6,
+        token_embed_lr=2e-6,
+    )
+    grouped_params = [id(p) for g in groups for p in g["params"]]
+    trainable_params = [id(p) for p in model.parameters() if p.requires_grad]
+    assert len(grouped_params) == len(trainable_params)
+    assert set(grouped_params) == set(trainable_params)
+    lrs = {g["lr"] for g in groups}
+    assert lrs == {2e-6, 5e-6, 2e-5}
+    assert groups[-1]["lr"] == 2e-5
+
+    # Verify forward + backward works cleanly with grad_checkpointing=True.
+    images, dual, packed, _, _ = _make_uneven_batch(batch_images=2, img_size=64)
+    out = model(
+        images=images,
+        input_ids_packed=packed,
+        cu_seqlens_self=dual["cu_seqlens_self"],
+        cu_seqlens_q_cross=dual["cu_seqlens_q_cross"],
+        query_to_img_idx=dual["query_to_img_idx"],
+        max_seqlen_self=dual["max_seqlen_self"],
+        max_seqlen_q_cross=dual["max_seqlen_q_cross"],
+        queries_per_image=dual["queries_per_image"],
+    )
+    out["mask_logits"].sum().backward()
+    assert bb.layer1[0].weight.grad is not None
+    assert bb.layer4[0].weight.grad is not None
+    assert model.text_encoder.token_embedding.weight.grad is not None

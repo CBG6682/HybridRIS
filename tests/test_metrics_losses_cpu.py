@@ -29,8 +29,10 @@ from hybridris.engine.trainer_seg import Stage2SegTrainer
 from hybridris.losses.distill_loss import DistillLoss
 from hybridris.losses.seg_loss import (
     BinaryTextPixelContrastiveLoss,
+    BoundaryWeightedBCELoss,
     OverlapMaskedInterQueryContrastiveLoss,
     RISSegmentationLoss,
+    SameClassDistractorLoss,
 )
 from hybridris.models.hybrid_ris import HybridRIS
 from hybridris.models.text_encoder import CLIPTeacherTextEncoder, HybridVarlenTextEncoder
@@ -493,3 +495,186 @@ def test_selection_vs_mask_decomposition_and_history_json() -> None:
         assert [h["epoch"] for h in loaded_hist] == [1, 2]
         hf_hist = mgr.local_path("s1_test", "history.json")
         assert hf_hist.is_file() and len(json.loads(hf_hist.read_text(encoding="utf-8"))) == 2
+
+
+def test_same_class_distractor_boundary_and_intra_contrastive_losses() -> None:
+    """Verify SameClassDistractorLoss, BoundaryWeightedBCELoss, and hard-margin intra-image contrastive."""
+    torch.manual_seed(5)
+    # 3 queries on 1 image: q0 & q1 are distinct same-class objects (ann 10 & 11, cat 28); q2 is diff class (ann 12, cat 1).
+    # q3 is a paraphrase of q0 (same ann_id=10, same mask).
+    h, w = 8, 8
+    masks = torch.zeros(4, h, w)
+    masks[0, :, :2] = 1.0
+    masks[1, :, 3:5] = 1.0
+    masks[2, :, 6:8] = 1.0
+    masks[3, :, :2] = 1.0
+
+    q2i = torch.zeros(4, dtype=torch.int64)
+    ann_ids = torch.tensor([10, 11, 12, 10], dtype=torch.int64)
+    cat_ids = torch.tensor([28, 28, 1, 28], dtype=torch.int64)
+
+    logits = torch.full((4, h, w), 2.0, requires_grad=True)
+    dis_fn = SameClassDistractorLoss(focal_gamma=1.0, other_class_weight=0.2, overlap_exclude_iou=0.5)
+    loss_dis = dis_fn(logits, masks, q2i, ann_ids=ann_ids, category_ids=cat_ids)
+    assert torch.isfinite(loss_dis) and float(loss_dis.item()) > 0.0
+    loss_dis.backward()
+
+    # For q0: positive target mask [:, :2] must receive ZERO distractor grad (no paraphrase/target conflict).
+    assert torch.all(logits.grad[0, :, :2] == 0.0)
+    # Same-class rival pixels [:, 3:5] must receive strictly stronger penalty grad than diff-class pixels [:, 6:8].
+    grad_same_cls = float(logits.grad[0, :, 3:5].mean().item())
+    grad_diff_cls = float(logits.grad[0, :, 6:8].mean().item())
+    assert grad_same_cls > grad_diff_cls > 0.0
+
+    # BoundaryWeightedBCELoss focuses gradient strictly on boundary ring, zero inside interior.
+    bnd_fn = BoundaryWeightedBCELoss(kernel_size=3)
+    m_box = torch.zeros(1, 10, 10)
+    m_box[0, 2:8, 2:8] = 1.0
+    z_box = torch.zeros(1, 10, 10, requires_grad=True)
+    loss_bnd = bnd_fn(z_box, m_box)
+    assert torch.isfinite(loss_bnd) and float(loss_bnd.item()) > 0.0
+    loss_bnd.backward()
+    assert torch.all(z_box.grad[0, 4:6, 4:6] == 0.0)
+    assert float(z_box.grad[0, 2, 2].abs().item()) > 0.0
+
+    # Intra-image contrastive with same-class margin stays finite & excludes paraphrases.
+    vis_con = F.normalize(torch.randn(1, 16, h, w), dim=1).requires_grad_(True)
+    text_con = F.normalize(torch.randn(4, 16), dim=-1).requires_grad_(True)
+    intra_fn = OverlapMaskedInterQueryContrastiveLoss(
+        temperature=0.07,
+        iou_threshold=0.1,
+        same_class_margin=0.10,
+        intra_image_only=True,
+    )
+    loss_intra = intra_fn(vis_con, text_con, masks, q2i, ann_ids=ann_ids, category_ids=cat_ids)
+    assert torch.isfinite(loss_intra) and float(loss_intra.item()) > 0.0
+
+    # Unified RISSegmentationLoss combines all terms cleanly.
+    logits_u = torch.randn(4, h, w, requires_grad=True)
+    unified = RISSegmentationLoss(
+        lambda_bce=1.0,
+        lambda_dice=1.0,
+        lambda_con=0.1,
+        lambda_inter=0.05,
+        lambda_intra_con=0.10,
+        same_class_margin=0.10,
+        lambda_distract=0.50,
+        lambda_boundary=0.25,
+    )
+    out = unified(logits_u, masks, vis_con, text_con, q2i, ann_ids=ann_ids, category_ids=cat_ids)
+    out["loss"].backward()
+    assert torch.isfinite(out["loss"]) and float(out["distract"].item()) > 0.0 and float(out["boundary"].item()) > 0.0
+
+
+def test_stage3_init_from_stage2_ema_and_multi_val_resume() -> None:
+    """Verify Stage 3 loads stage2/last.pt fresh, runs baseline guard, EMA, multi-split val & resume."""
+    import json
+
+    tok = CLIPVarlenTokenizer(tokenize_fn=_mock_tokenize, eos_token_id=255)
+    img = Image.new("RGB", (64, 64), color=(10, 20, 30))
+    m1 = np.zeros((64, 64), dtype=np.uint8)
+    m1[8:32, 8:32] = 1
+    m2 = np.zeros((64, 64), dtype=np.uint8)
+    m2[32:56, 32:56] = 1
+    records = [
+        {"image_id": 1, "ann_id": 10, "ref_id": 10, "raw_anns": json.dumps({"category_id": 3}), "text": "top left car", "pil_image": img, "mask_array": m1},
+        {"image_id": 1, "ann_id": 11, "ref_id": 11, "raw_anns": json.dumps({"category_id": 3}), "text": "bottom right car", "pil_image": img, "mask_array": m2},
+    ]
+    ris_ds = RefCOCODataset(
+        datasets=("refcoco",),
+        split="val",
+        tokenizer=tok,
+        img_size=64,
+        mask_size=16,
+        grouped=True,
+        is_train=False,
+        return_orig_masks=True,
+        records=records,
+    )
+    ris_loader = DataLoader(ris_ds, batch_size=2, shuffle=False, collate_fn=VarlenRISCollator(include_padded=False))
+
+    def _make_model():
+        vis = DummyVisionBackbone(out_channels=(32, 64, 128, 256), freeze_stages=-1, freeze_bn=True)
+        txt = HybridVarlenTextEncoder(
+            vocab_size=256, d_model=128, embed_dim=128, num_macro_blocks=1, delta_per_block=1,
+            num_q_heads=2, num_kv_heads=1, hidden_dim=256, chunk_size=16, conv_size=4,
+            max_seq_len=32, backend="pytorch_varlen", freeze_token_embedding=False,
+        )
+        return HybridRIS(
+            vision_backbone=vis, text_encoder=txt, fpn_dim=64, d_model=128, num_q_heads=2, num_kv_heads=1,
+            decoder_hidden_dim=256, con_dim=64, max_seq_len=32, use_c2_skip=True, backend="pytorch_varlen",
+        )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        mgr = HFCheckpointManager(repo_id="CBG6682/HybridRIS", local_dir=tmp, enabled=False)
+        s2_model = _make_model()
+        mgr.save_checkpoint(
+            "stage2",
+            "last.pt",
+            {"stage": "stage2", "epoch": 15, "best_metric": 68.12, "model_state_dict": s2_model.state_dict()},
+            upload=False,
+        )
+
+        # Fresh Stage 3 model starts with different weights; trainer must load stage2/last.pt cleanly.
+        s3_model = _make_model()
+        t_ep1 = Stage2SegTrainer(
+            model=s3_model,
+            train_loader=ris_loader,
+            val_loaders={"refcoco/val": ris_loader, "refcoco+/val": ris_loader},
+            ckpt_manager=mgr,
+            stage_prefix="stage3",
+            stage1_prefix=None,
+            init_from_prefix="stage2",
+            init_from_filename="last.pt",
+            device="cpu",
+            epochs=1,
+            backbone_lr=5e-6,
+            head_lr=2e-5,
+            vision_early_lr=2e-6,
+            text_lr=5e-6,
+            token_embed_lr=2e-6,
+            lambda_distract=0.5,
+            lambda_boundary=0.25,
+            lambda_intra_con=0.1,
+            ema_decay=0.99,
+            eval_baseline_before_train=True,
+            use_amp=False,
+            resume_from_last=True,
+            upload_checkpoints=False,
+        )
+        res1 = t_ep1.fit()
+        assert res1["epochs_completed"] == 1
+        assert mgr.local_path("stage3", "best.pt").is_file()
+        last1 = torch.load(str(mgr.local_path("stage3", "last.pt")), map_location="cpu", weights_only=False)
+        assert "ema_state_dict" in last1 and len(last1["ema_state_dict"]) > 0
+        assert "splits" in res1["history"][0]["val"]
+        assert "refcoco/val" in res1["history"][0]["val"]["splits"]
+
+        # Resume to epoch 2 cleanly.
+        t_ep2 = Stage2SegTrainer(
+            model=_make_model(),
+            train_loader=ris_loader,
+            val_loaders={"refcoco/val": ris_loader, "refcoco+/val": ris_loader},
+            ckpt_manager=mgr,
+            stage_prefix="stage3",
+            stage1_prefix=None,
+            init_from_prefix="stage2",
+            init_from_filename="last.pt",
+            device="cpu",
+            epochs=2,
+            backbone_lr=5e-6,
+            head_lr=2e-5,
+            vision_early_lr=2e-6,
+            text_lr=5e-6,
+            token_embed_lr=2e-6,
+            lambda_distract=0.5,
+            lambda_boundary=0.25,
+            lambda_intra_con=0.1,
+            ema_decay=0.99,
+            eval_baseline_before_train=True,
+            use_amp=False,
+            resume_from_last=True,
+            upload_checkpoints=False,
+        )
+        res2 = t_ep2.fit()
+        assert not res2["skipped"] and [h["epoch"] for h in res2["history"]] == [1, 2]

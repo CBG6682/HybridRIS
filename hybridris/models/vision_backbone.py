@@ -4,6 +4,7 @@ from typing import Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
+from torch.utils.checkpoint import checkpoint
 
 
 def _set_bn_eval(module: nn.Module) -> None:
@@ -29,6 +30,7 @@ class CLIPRN50Backbone(nn.Module):
         pretrained: str = "openai",
         freeze_stages: int = 3,
         freeze_bn: bool = True,
+        grad_checkpointing: bool = False,
     ) -> None:
         super().__init__()
         if visual is None:
@@ -58,6 +60,7 @@ class CLIPRN50Backbone(nn.Module):
 
         self.freeze_stages = int(freeze_stages)
         self.freeze_bn = bool(freeze_bn)
+        self.grad_checkpointing = bool(grad_checkpointing)
         self.apply_freeze_policy(self.freeze_stages, self.freeze_bn)
 
     def apply_freeze_policy(self, freeze_stages: int = 3, freeze_bn: bool = True) -> None:
@@ -68,10 +71,10 @@ class CLIPRN50Backbone(nn.Module):
         stem_modules = (self.conv1, self.bn1, self.conv2, self.bn2, self.conv3, self.bn3)
         stage_modules = (self.layer1, self.layer2, self.layer3, self.layer4)
 
-        if self.freeze_stages >= 0:
-            for mod in stem_modules:
-                for p in mod.parameters():
-                    p.requires_grad = False
+        stem_trainable = self.freeze_stages < 0
+        for mod in stem_modules:
+            for p in mod.parameters():
+                p.requires_grad = stem_trainable
 
         for idx, stage in enumerate(stage_modules, start=1):
             trainable = idx > self.freeze_stages
@@ -107,10 +110,16 @@ class CLIPRN50Backbone(nn.Module):
         x = self.act3(self.bn3(self.conv3(x)))
         x = self.avgpool(x)
 
-        c2 = self.layer1(x)
-        c3 = self.layer2(c2)
-        c4 = self.layer3(c3)
-        c5 = self.layer4(c4)
+        if self.grad_checkpointing and self.training and torch.is_grad_enabled() and x.requires_grad:
+            c2 = checkpoint(self.layer1, x, use_reentrant=False)
+            c3 = checkpoint(self.layer2, c2, use_reentrant=False)
+            c4 = checkpoint(self.layer3, c3, use_reentrant=False)
+            c5 = checkpoint(self.layer4, c4, use_reentrant=False)
+        else:
+            c2 = self.layer1(x)
+            c3 = self.layer2(c2)
+            c4 = self.layer3(c3)
+            c5 = self.layer4(c4)
         return {"c2": c2, "c3": c3, "c4": c4, "c5": c5}
 
 
@@ -122,6 +131,7 @@ class DummyVisionBackbone(nn.Module):
         out_channels: Tuple[int, int, int, int] = (32, 64, 128, 256),
         freeze_stages: int = 3,
         freeze_bn: bool = True,
+        grad_checkpointing: bool = False,
     ) -> None:
         super().__init__()
         self.out_channels = tuple(int(c) for c in out_channels)
@@ -155,14 +165,15 @@ class DummyVisionBackbone(nn.Module):
         )
         self.freeze_stages = int(freeze_stages)
         self.freeze_bn = bool(freeze_bn)
+        self.grad_checkpointing = bool(grad_checkpointing)
         self.apply_freeze_policy(self.freeze_stages, self.freeze_bn)
 
     def apply_freeze_policy(self, freeze_stages: int = 3, freeze_bn: bool = True) -> None:
         self.freeze_stages = int(freeze_stages)
         self.freeze_bn = bool(freeze_bn)
-        if self.freeze_stages >= 0:
-            for p in self.stem.parameters():
-                p.requires_grad = False
+        stem_trainable = self.freeze_stages < 0
+        for p in self.stem.parameters():
+            p.requires_grad = stem_trainable
         for idx, stage in enumerate(
             (self.layer1, self.layer2, self.layer3, self.layer4), start=1
         ):
@@ -188,10 +199,16 @@ class DummyVisionBackbone(nn.Module):
 
     def forward(self, images: torch.Tensor) -> Dict[str, torch.Tensor]:
         x = self.stem(images)
-        c2 = self.layer1(x)
-        c3 = self.layer2(c2)
-        c4 = self.layer3(c3)
-        c5 = self.layer4(c4)
+        if self.grad_checkpointing and self.training and torch.is_grad_enabled() and x.requires_grad:
+            c2 = checkpoint(self.layer1, x, use_reentrant=False)
+            c3 = checkpoint(self.layer2, c2, use_reentrant=False)
+            c4 = checkpoint(self.layer3, c3, use_reentrant=False)
+            c5 = checkpoint(self.layer4, c4, use_reentrant=False)
+        else:
+            c2 = self.layer1(x)
+            c3 = self.layer2(c2)
+            c4 = self.layer3(c3)
+            c5 = self.layer4(c4)
         return {"c2": c2, "c3": c3, "c4": c4, "c5": c5}
 
 

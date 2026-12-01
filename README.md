@@ -121,7 +121,10 @@ python scripts/train_distill.py --config configs/stage1_distill.yaml
 # 2. Stage 2: End-to-End Unified RIS Training (resumes last.pt from HF by default)
 python scripts/train_seg.py --config configs/stage2_train.yaml
 
-# 3. Evaluation (original image resolution after un-letterbox)
+# 2b. Stage 3: Light Full-Unfreeze Calibration Fine-Tuning (loads stage2/last.pt)
+python scripts/train_seg.py --config configs/stage3_finetune.yaml
+
+# 3. Evaluation (original image resolution after un-letterbox; pass --stage-prefix stage3 for Stage 3)
 python scripts/eval.py --config configs/benchmark.yaml --stage-prefix stage2 --fp16
 
 # 4. CUDA Kernel vs PyTorch Correctness Check
@@ -139,15 +142,66 @@ python scripts/generate_assets.py --config configs/benchmark.yaml --upload-to-hf
 
 ---
 
-## Visual Results & Evaluation Assets (`assets/`)
+## Experimental Results & Visual Assets (`assets/`)
 
-After running training and benchmarks via `demo.ipynb` (Section 6) or `scripts/generate_assets.py`, the following figures are written to `assets/`:
+All benchmarks below were executed on **NVIDIA Tesla T4 (`15360 MiB`)** with `PyTorch 2.11 + CUDA 13.0` (`sm_75`) from [`demo.ipynb`](demo.ipynb) and exported into [`assets/`](assets/README.md).
 
-- `assets/training_curves.png` — Stage 1 distillation loss / cosine similarity and Stage 2 segmentation loss + validation `oIoU` / `mIoU` curves.
-- `assets/t4_benchmark.png` — E2E latency `P50`, throughput `QPS`, `Peak VRAM`, and `hybrid_kernel` per-module latency breakdown across query counts `N in {1, 4, 8, 16, 32}`.
-- `assets/grounding_ablation.png` — Isolated language-backbone `Sel@1` (`CLIP Original` vs `Hybrid Stage 1` vs `Hybrid Stage 2` on identical frozen visual crops), E2E `InstSel@1` vs `Cond-mIoU@0.5`, and standalone text encoder throughput.
-- `assets/qualitative_demo.png` — Multi-query Zero-Copy predictions on multi-object validation images with ground-truth contours and IoU overlays.
-- `assets/correctness_parity.png` — CUDA kernel vs PyTorch numerical parity (`Cosine Similarity` & `Max Abs Error`).
+### 1. Referring Image Segmentation Accuracy (`scripts/eval.py`, FP16)
+
+| Dataset | Split | oIoU | mIoU | Pr@0.5 | Pr@0.7 | Pr@0.9 | N |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RefCOCO | `val` | **68.12** | **69.26** | 79.68 | 65.41 | 19.86 | 10,834 |
+| RefCOCO | `testA` | **73.47** | **73.59** | 85.68 | 73.15 | 22.91 | 5,657 |
+| RefCOCO | `testB` | **60.75** | **62.66** | 70.07 | 53.31 | 17.13 | 5,095 |
+| RefCOCO+ | `val` | **58.04** | **60.86** | 68.90 | 55.82 | 16.99 | 10,758 |
+| RefCOCO+ | `testA` | **65.31** | **67.83** | 78.52 | 66.17 | 20.10 | 5,726 |
+| RefCOCO+ | `testB` | **46.81** | **49.92** | 54.59 | 39.19 | 11.80 | 4,889 |
+| RefCOCOg | `val` | **59.34** | **60.20** | 67.38 | 52.10 | 15.97 | 4,896 |
+| RefCOCOg | `test` | **60.24** | **60.83** | 68.96 | 53.78 | 16.13 | 9,602 |
+
+### 2. Zero-Copy Multi-Query T4 Latency, Throughput & Memory (`scripts/bench_perf.py`)
+
+| Model | N=1 P50 / QPS / ActVRAM | N=8 P50 / QPS / ActVRAM | N=32 P50 / QPS / ActVRAM | Peak VRAM (N=32) |
+| --- | --- | --- | --- | ---: |
+| `baseline_cris` | 23.09 ms / 43.3 / 52.72 MB | 64.34 ms / 124.3 / 241.27 MB | 243.35 ms / 131.5 / 925.91 MB | 2,460.62 MB |
+| `hybrid_pytorch_batched` | 78.51 ms / 12.7 / 53.76 MB | 80.21 ms / 99.7 / 189.46 MB | 117.11 ms / 273.2 / 700.00 MB | 2,191.59 MB |
+| **`hybrid_kernel` (Ours)** | **21.00 ms / 47.6 / 54.31 MB** | **20.40 ms / 392.2 / 54.32 MB** | **21.73 ms / 1472.8 / 54.35 MB** | **1,545.93 MB** |
+
+At `N=32` queries on a single image, `hybrid_kernel` achieves **11.20x speedup** (`1472.8` vs `131.5` QPS) and **17.0x lower activation VRAM** (`54.35 MB` vs `925.91 MB`) compared to `baseline_cris`, with near-constant P50 latency (`21.00 -> 21.73 ms`) and activation memory (`54.31 -> 54.35 MB`). Module breakdown at `N=32`: `vision_backbone` `7.844 ms`, `shared_fpn` `2.634 ms`, `hybrid_text_encoder` `6.336 ms`, `cross_modal_decoder` `4.990 ms`, `dynamic_mask_head` `0.693 ms`.
+
+![NVIDIA T4 Benchmark](assets/t4_benchmark.png)
+
+### 3. Training Dynamics & Language Grounding Analysis (`scripts/bench_grounding.py`)
+
+- **Stage 1 Distillation (10 epochs, 568,908 phrases):** Best validation MSE+Cos loss reached `0.0699` with `0.9836` EOS cosine similarity to CLIP ViT-B/16 while running **3.68x faster** (`9,088.6` vs `2,470.9` QPS standalone).
+- **Stage 2 RIS Training (15 epochs, 24,407 RefCOCO/+/g train images):** Training loss dropped `0.8137 -> 0.1880`, reaching best validation `oIoU = 68.12` (`68.1154`) at Epoch 12.
+
+| Dataset | Language Backbone | Sel@1 | MRR | Short | Long | CLIP CosSim | Standalone QPS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `refcoco/val` | `clip_original` | 54.71 | 0.742 | 55.02 | 48.28 | 1.000 | 2,470.9 |
+| `refcoco/val` | `hybrid_stage1` | 55.27 | 0.745 | 55.54 | 49.90 | 0.989 | 9,088.6 |
+| `refcoco/val` | **`hybrid_stage2`** | **59.19** | **0.770** | **59.48** | **53.33** | 0.748 | **10,240.5** |
+| `refcoco+/val` | `clip_original` | 59.38 | 0.771 | 60.03 | 45.47 | 1.000 | 2,470.9 |
+| `refcoco+/val` | `hybrid_stage1` | 59.50 | 0.771 | 60.08 | 46.98 | 0.985 | 9,088.6 |
+| `refcoco+/val` | **`hybrid_stage2`** | **64.69** | **0.802** | **65.32** | **51.08** | 0.767 | **10,240.5** |
+| `refcocog/val` | `clip_original` | 63.36 | 0.798 | 64.50 | 62.35 | 1.000 | 2,470.9 |
+| `refcocog/val` | `hybrid_stage1` | 63.97 | 0.801 | 65.47 | 62.63 | 0.980 | 9,088.6 |
+| `refcocog/val` | **`hybrid_stage2`** | **67.75** | **0.825** | **67.77** | **67.73** | 0.764 | **10,240.5** |
+
+| Dataset | oIoU | mIoU | PointAcc | InstSel@1 | Cond-mIoU@0.5 | Cond-Pr@0.7\|hit | Cond-Pr@0.9\|hit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `refcoco/val` | 68.12 | 69.26 | 88.29 | 90.54 | 81.15 | 82.09 | 24.93 |
+| `refcoco+/val` | 58.04 | 60.86 | 78.00 | 80.84 | 80.79 | 81.02 | 24.66 |
+| `refcocog/val` | 59.34 | 60.20 | 79.82 | 81.53 | 79.83 | 77.30 | 23.70 |
+
+![Training Curves](assets/training_curves.png)
+![Language Grounding Ablation](assets/grounding_ablation.png)
+
+### 4. Qualitative Predictions, Kernel Parity & Smoke Verification
+
+![Qualitative Multi-Query Predictions](assets/qualitative_demo.png)
+![CUDA Kernel vs PyTorch Parity](assets/correctness_parity.png)
+![Smoke Test Predictions](assets/smoke_predictions.png)
 
 ---
 
