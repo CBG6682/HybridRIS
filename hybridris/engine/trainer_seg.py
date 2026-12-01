@@ -394,9 +394,9 @@ class Stage2SegTrainer:
             total_bce += float(loss_dict["bce"].item())
             total_dice += float(loss_dict["dice"].item())
             total_con += float(loss_dict["con"].item())
-            total_distract += float(loss_dict.get("distract", 0.0))
-            total_boundary += float(loss_dict.get("boundary", 0.0))
-            total_intra_con += float(loss_dict.get("intra_con", 0.0))
+            total_distract += float(loss_dict["distract"].item()) if "distract" in loss_dict else 0.0
+            total_boundary += float(loss_dict["boundary"].item()) if "boundary" in loss_dict else 0.0
+            total_intra_con += float(loss_dict["intra_con"].item()) if "intra_con" in loss_dict else 0.0
 
             cur_lr = float(self.optimizer.param_groups[-1]["lr"])
             vram_mb = (

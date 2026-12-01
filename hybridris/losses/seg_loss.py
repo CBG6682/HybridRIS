@@ -205,7 +205,8 @@ class OverlapMaskedInterQueryContrastiveLoss(nn.Module):
             overlap_mask = overlap_mask | (ann_ids.unsqueeze(1) == ann_ids.unsqueeze(0))
 
         eye = torch.eye(n_queries, dtype=torch.bool, device=sim.device)
-        exclude = (~eye) & overlap_mask
+        empty_mask = area <= 0.5
+        exclude = (~eye) & (overlap_mask | empty_mask.unsqueeze(0) | empty_mask.unsqueeze(1))
         if self.intra_image_only:
             exclude = exclude | (~same_img)
         sim_masked = sim.masked_fill(exclude, -1e4)

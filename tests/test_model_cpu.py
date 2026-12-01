@@ -440,18 +440,19 @@ def test_full_unfreeze_bn_locked_and_3tier_param_groups() -> None:
     assert groups[-1]["lr"] == 2e-5
 
     # Verify forward + backward works cleanly with grad_checkpointing=True.
-    images, dual, packed, _, _ = _make_uneven_batch(batch_images=2, img_size=64)
+    batch = _make_uneven_batch(batch_images=2, img_size=64)
     out = model(
-        images=images,
-        input_ids_packed=packed,
-        cu_seqlens_self=dual["cu_seqlens_self"],
-        cu_seqlens_q_cross=dual["cu_seqlens_q_cross"],
-        query_to_img_idx=dual["query_to_img_idx"],
-        max_seqlen_self=dual["max_seqlen_self"],
-        max_seqlen_q_cross=dual["max_seqlen_q_cross"],
-        queries_per_image=dual["queries_per_image"],
+        images=batch["images"],
+        input_ids_packed=batch["input_ids_packed"],
+        cu_seqlens_self=batch["cu_seqlens_self"],
+        cu_seqlens_q_cross=batch["cu_seqlens_q_cross"],
+        query_to_img_idx=batch["query_to_img_idx"],
+        max_seqlen_self=batch["max_seqlen_self"],
+        max_seqlen_q_cross=batch["max_seqlen_q_cross"],
+        queries_per_image=batch["queries_per_image"],
     )
     out["mask_logits"].sum().backward()
-    assert bb.layer1[0].weight.grad is not None
-    assert bb.layer4[0].weight.grad is not None
+    assert bb.stem[0].weight.grad is not None and torch.isfinite(bb.stem[0].weight.grad).all()
+    assert bb.layer1[0].weight.grad is not None and torch.isfinite(bb.layer1[0].weight.grad).all()
+    assert bb.layer4[0].weight.grad is not None and torch.isfinite(bb.layer4[0].weight.grad).all()
     assert model.text_encoder.token_embedding.weight.grad is not None
