@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 
 import torch
 
+from hybridris.utils.logging import ensure_spawn_compatible
 from hybridris.utils.packed_ops import (
     build_dual_cu_seqlens,
     pack_sequences,
@@ -138,7 +139,28 @@ class VarlenRISCollator:
         return out
 
 
+def build_dataloader_kwargs(
+    num_workers: int,
+    pin_memory: bool,
+    collate_fn: Any,
+    persistent_workers: bool = True,
+) -> Dict[str, Any]:
+    """Build DataLoader kwargs with IPython-safe 'spawn' multiprocessing when num_workers > 0."""
+    nw = max(0, int(num_workers))
+    kwargs: Dict[str, Any] = {
+        "num_workers": nw,
+        "pin_memory": bool(pin_memory),
+        "collate_fn": collate_fn,
+    }
+    if nw > 0:
+        ensure_spawn_compatible()
+        kwargs["multiprocessing_context"] = "spawn"
+        kwargs["persistent_workers"] = bool(persistent_workers)
+    return kwargs
+
+
 __all__ = [
     "VarlenTextCollator",
     "VarlenRISCollator",
+    "build_dataloader_kwargs",
 ]

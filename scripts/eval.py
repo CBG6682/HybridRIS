@@ -58,7 +58,7 @@ def run_eval(
     import torch
     from torch.utils.data import DataLoader
 
-    from hybridris.data.collate import VarlenRISCollator
+    from hybridris.data.collate import VarlenRISCollator, build_dataloader_kwargs
     from hybridris.data.hf_download import normalize_dataset_name, prepare_all_datasets
     from hybridris.data.refcoco import CLIPVarlenTokenizer, RefCOCODataset
     from hybridris.engine.evaluator import evaluate_ris_model
@@ -171,17 +171,13 @@ def run_eval(
                 max_samples=max_images,
             )
             eval_num_workers = int(data_cfg.get("num_workers", 2))
-            eval_loader_kw: Dict[str, Any] = {
-                "batch_size": int(data_cfg.get("batch_images", 8)),
-                "shuffle": False,
-                "num_workers": eval_num_workers,
-                "pin_memory": (dev.type == "cuda"),
-                "collate_fn": collator,
-            }
-            if eval_num_workers > 0:
-                eval_loader_kw["multiprocessing_context"] = "spawn"
-                eval_loader_kw["persistent_workers"] = True
-            loader = DataLoader(ds, **eval_loader_kw)
+            eval_loader_kw = build_dataloader_kwargs(
+                num_workers=eval_num_workers,
+                pin_memory=(dev.type == "cuda"),
+                collate_fn=collator,
+                persistent_workers=False,
+            )
+            loader = DataLoader(ds, batch_size=int(data_cfg.get("batch_images", 8)), shuffle=False, **eval_loader_kw)
             metrics = evaluate_ris_model(
                 model=model,
                 dataloader=loader,

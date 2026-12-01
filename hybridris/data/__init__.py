@@ -46,7 +46,7 @@ __all__ = [
 
 try:
     from hybridris.data.coco_captions import DistillTextDataset, load_coco_caption_texts
-    from hybridris.data.collate import VarlenRISCollator, VarlenTextCollator
+    from hybridris.data.collate import VarlenRISCollator, VarlenTextCollator, build_dataloader_kwargs
     from hybridris.data.refcoco import (
         CLIP_MEAN,
         CLIP_STD,
@@ -77,6 +77,7 @@ try:
         "DistillTextDataset",
         "VarlenTextCollator",
         "VarlenRISCollator",
+        "build_dataloader_kwargs",
     ]
 except ImportError:
     pass

@@ -102,6 +102,39 @@ def get_logger(name: str = "hybridris", level: int = logging.INFO) -> logging.Lo
     return logger
 
 
+def ensure_spawn_compatible() -> None:
+    """
+    Ensure sys.modules['__main__'] works with multiprocessing 'spawn' in Python 3.13+ / IPython %run.
+
+    CPython's multiprocessing.spawn.get_preparation_data accesses `main_module.__spec__` directly,
+    which raises AttributeError when IPython %run creates a temporary __main__ without __spec__.
+    """
+    main_mod = sys.modules.get("__main__")
+    if main_mod is None:
+        return
+    if not hasattr(main_mod, "__spec__"):
+        try:
+            main_mod.__spec__ = None
+        except Exception:
+            pass
+    main_file = getattr(main_mod, "__file__", None)
+    if isinstance(main_file, str):
+        abs_file = os.path.abspath(main_file)
+        if os.path.isfile(abs_file):
+            try:
+                main_mod.__file__ = abs_file
+            except Exception:
+                pass
+        else:
+            try:
+                delattr(main_mod, "__file__")
+            except Exception:
+                try:
+                    main_mod.__file__ = None
+                except Exception:
+                    pass
+
+
 def detect_runtime_env() -> str:
     """Detect whether execution runs on Kaggle, Google Colab, or local machine."""
     if os.environ.get("KAGGLE_KERNEL_RUN_TYPE") or os.path.isdir("/kaggle/working"):
@@ -127,6 +160,7 @@ __all__ = [
     "get_tqdm",
     "silence_hf_progress_bars",
     "get_logger",
+    "ensure_spawn_compatible",
     "detect_runtime_env",
     "get_default_data_dir",
 ]

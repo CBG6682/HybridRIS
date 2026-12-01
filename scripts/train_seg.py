@@ -62,7 +62,7 @@ def run_train_seg(
     import torch
     from torch.utils.data import DataLoader, WeightedRandomSampler
 
-    from hybridris.data.collate import VarlenRISCollator
+    from hybridris.data.collate import VarlenRISCollator, build_dataloader_kwargs
     from hybridris.data.hf_download import collect_eval_image_ids, normalize_dataset_name, prepare_all_datasets
     from hybridris.data.refcoco import CLIPVarlenTokenizer, RefCOCODataset
     from hybridris.engine.hf_checkpoint import HFCheckpointManager
@@ -137,14 +137,12 @@ def run_train_seg(
 
     num_workers = int(data_cfg.get("num_workers", 2))
     pin_mem = dev_str.startswith("cuda")
-    loader_kw: Dict[str, Any] = {
-        "num_workers": num_workers,
-        "pin_memory": pin_mem,
-        "collate_fn": collator,
-    }
-    if num_workers > 0:
-        loader_kw["multiprocessing_context"] = "spawn"
-        loader_kw["persistent_workers"] = True
+    loader_kw = build_dataloader_kwargs(
+        num_workers=num_workers,
+        pin_memory=pin_mem,
+        collate_fn=collator,
+        persistent_workers=True,
+    )
 
     train_bs = int(data_cfg.get("batch_images", 8))
     val_bs = int(data_cfg.get("val_batch_images", data_cfg.get("batch_images", 8)))

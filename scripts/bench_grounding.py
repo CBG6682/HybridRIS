@@ -374,7 +374,7 @@ def _eval_part2_e2e(
     import torch
     from torch.utils.data import DataLoader
 
-    from hybridris.data.collate import VarlenRISCollator
+    from hybridris.data.collate import VarlenRISCollator, build_dataloader_kwargs
     from hybridris.data.hf_download import normalize_dataset_name
     from hybridris.data.refcoco import RefCOCODataset, unletterbox_logits
     from hybridris.engine.evaluator import RISMetricMeter, compute_selection_and_mask_decomposition
@@ -403,17 +403,13 @@ def _eval_part2_e2e(
                 max_samples=max_images,
             )
             num_workers = int(data_cfg.get("num_workers", 2))
-            loader_kw: Dict[str, Any] = {
-                "batch_size": int(data_cfg.get("batch_images", 8)),
-                "shuffle": False,
-                "num_workers": num_workers,
-                "pin_memory": (device.type == "cuda"),
-                "collate_fn": collator,
-            }
-            if num_workers > 0:
-                loader_kw["multiprocessing_context"] = "spawn"
-                loader_kw["persistent_workers"] = True
-            loader = DataLoader(ds, **loader_kw)
+            loader_kw = build_dataloader_kwargs(
+                num_workers=num_workers,
+                pin_memory=(device.type == "cuda"),
+                collate_fn=collator,
+                persistent_workers=False,
+            )
+            loader = DataLoader(ds, batch_size=int(data_cfg.get("batch_images", 8)), shuffle=False, **loader_kw)
 
             overall_meter = RISMetricMeter()
             all_miou: List[float] = []

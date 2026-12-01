@@ -53,7 +53,7 @@ def run_distill(
     from torch.utils.data import DataLoader
 
     from hybridris.data.coco_captions import DistillTextDataset
-    from hybridris.data.collate import VarlenTextCollator
+    from hybridris.data.collate import VarlenTextCollator, build_dataloader_kwargs
     from hybridris.data.hf_download import (
         build_filtered_metadata_cache,
         collect_eval_image_ids,
@@ -129,18 +129,15 @@ def run_distill(
     collator = VarlenTextCollator()
     num_workers = int(data_cfg.get("num_workers", 0))
     batch_size = int(data_cfg.get("batch_size", 256))
-    loader_kw: Dict[str, Any] = {
-        "batch_size": batch_size,
-        "num_workers": num_workers,
-        "pin_memory": (dev_str.startswith("cuda")),
-        "collate_fn": collator,
-    }
-    if num_workers > 0:
-        loader_kw["multiprocessing_context"] = "spawn"
-        loader_kw["persistent_workers"] = True
+    loader_kw = build_dataloader_kwargs(
+        num_workers=num_workers,
+        pin_memory=(dev_str.startswith("cuda")),
+        collate_fn=collator,
+        persistent_workers=True,
+    )
 
-    train_loader = DataLoader(train_ds, shuffle=True, **loader_kw)
-    val_loader = DataLoader(val_ds, shuffle=False, **loader_kw)
+    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, **loader_kw)
+    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, **loader_kw)
     logger.info(
         "[Stage1 2/4] Datasets ready: train=%d (%d steps/epoch, bs=%d, workers=%d) | val=%d",
         len(train_ds),

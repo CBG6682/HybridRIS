@@ -11,7 +11,7 @@ import torch
 from PIL import Image
 
 from hybridris.data.coco_captions import DistillTextDataset, load_coco_caption_texts
-from hybridris.data.collate import VarlenRISCollator, VarlenTextCollator
+from hybridris.data.collate import VarlenRISCollator, VarlenTextCollator, build_dataloader_kwargs
 from hybridris.data.hf_download import coco_train2014_filename, normalize_dataset_name, normalize_split_name
 from hybridris.data.refcoco import (
     CLIPVarlenTokenizer,
@@ -397,3 +397,34 @@ def test_extract_category_id_instance_diverse_sampling_and_weights() -> None:
     batch = collator([item0, ds[2]])
     assert "category_ids" in batch
     assert batch["category_ids"].tolist() == [28, 28, 7]
+
+
+def test_ensure_spawn_compatible_and_dataloader_kwargs() -> None:
+    """Verify build_dataloader_kwargs sanitizes __main__.__spec__ for Python 3.13 spawn inside IPython."""
+    import sys
+    import types
+    from multiprocessing import spawn as mp_spawn
+
+    orig_main = sys.modules["__main__"]
+    fake_main = types.ModuleType("__main__")
+    fake_main.__file__ = "<ipython-input-1-deadbeef>"
+    if hasattr(fake_main, "__spec__"):
+        del fake_main.__spec__
+
+    sys.modules["__main__"] = fake_main
+    try:
+        kw0 = build_dataloader_kwargs(num_workers=0, pin_memory=False, collate_fn=None)
+        assert kw0 == {"num_workers": 0, "pin_memory": False, "collate_fn": None}
+        assert not hasattr(fake_main, "__spec__")
+
+        kw2 = build_dataloader_kwargs(num_workers=2, pin_memory=True, collate_fn=None, persistent_workers=False)
+        assert kw2["multiprocessing_context"] == "spawn"
+        assert kw2["persistent_workers"] is False
+        assert getattr(fake_main, "__spec__", "MISSING") is None
+        assert getattr(fake_main, "__file__", None) is None
+
+        prep = mp_spawn.get_preparation_data("worker_probe")
+        assert "init_main_from_path" not in prep
+        assert "init_main_from_name" not in prep
+    finally:
+        sys.modules["__main__"] = orig_main
