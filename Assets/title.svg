@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 140" width="900" height="140" role="img" aria-label="HybridRIS">
+  <title>HybridRIS</title>
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1800" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F59E0B"/>
+      <stop offset="0.25" stop-color="#EF4444"/>
+      <stop offset="0.5" stop-color="#F59E0B"/>
+      <stop offset="0.75" stop-color="#EF4444"/>
+      <stop offset="1" stop-color="#F59E0B"/>
+    </linearGradient>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="900" height="140">
+      <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M188 54V38a4 4 0 0 1 4-4h16M240 34h16a4 4 0 0 1 4 4v16M188 86v16a4 4 0 0 0 4 4h16M240 106h16a4 4 0 0 0 4-4V86" stroke-width="5"/>
+        <circle cx="224" cy="70" r="15" stroke-width="3"/>
+        <path d="M224 44v8M224 88v8M198 70h8M242 70h8" stroke-width="3"/>
+      </g>
+      <circle cx="224" cy="70" r="4.5" fill="#fff"/>
+      <text x="290" y="99" text-anchor="start" font-family="'Segoe UI','Helvetica Neue',Arial,sans-serif" font-size="82" font-weight="800" letter-spacing="-1.5" fill="#fff">HybridRIS</text>
+    </mask>
+    <style>
+      .sweep { animation: sweep 7s linear infinite; }
+      @keyframes sweep { to { transform: translateX(-900px); } }
+      @media (prefers-reduced-motion: reduce) { .sweep { animation: none; } }
+    </style>
+  </defs>
+  <g mask="url(#m)">
+    <rect class="sweep" x="0" y="0" width="1800" height="140" fill="url(#g)"/>
+  </g>
+</svg>
