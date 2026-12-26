@@ -64,7 +64,7 @@ loss:
   temperature: 0.07
 
 train:
-  epochs: 5
+  epochs: 15
   vision_early_lr: 2.0e-6
   backbone_lr: 5.0e-6
   text_lr: 5.0e-6

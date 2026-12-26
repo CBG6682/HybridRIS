@@ -38,7 +38,7 @@ loss:
   lambda_cos: 1.0
 
 train:
-  epochs: 10
+  epochs: 20
   lr: 5.0e-4
   weight_decay: 0.01
   warmup_ratio: 0.05

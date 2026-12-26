@@ -50,7 +50,7 @@ loss:
   temperature: 0.07
 
 train:
-  epochs: 15
+  epochs: 50
   backbone_lr: 1.0e-5
   head_lr: 1.0e-4
   weight_decay: 0.01
