@@ -95,15 +95,37 @@ Evaluated with `scripts/eval.py --fp16` at original image resolution after un-le
 
 ### Latency, throughput, and memory
 
-Measured with `scripts/bench_perf.py` across query counts `N` per image.
+Measured with `scripts/bench_perf.py --query-counts 1 4 8 16 32` comparing `hybrid_kernel` (ours) against the `baseline_cris` and `hybrid_pytorch_batched` baselines across query counts `N` per image.
 
-| Model | N=1 P50 (ms) ↓ | N=1 QPS ↑ | N=8 P50 (ms) ↓ | N=8 QPS ↑ | N=32 P50 (ms) ↓ | N=32 QPS ↑ | ActVRAM N=32 (MB) ↓ | Peak VRAM N=32 (MB) ↓ |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `baseline_cris` | 23.09 | 43.3 | 64.34 | 124.3 | 243.35 | 131.5 | 925.91 | 2,460.62 |
-| `hybrid_pytorch_batched` | 78.51 | 12.7 | 80.21 | 99.7 | 117.11 | 273.2 | 700.00 | 2,191.59 |
-| `hybrid_kernel` (ours) | **21.00** | **47.6** | **20.40** | **392.2** | **21.73** | **1,472.8** | **54.35** | **1,545.93** |
+| Model | N | P50 (ms) ↓ | P95 (ms) ↓ | QPS ↑ | Peak VRAM (MB) ↓ | ActVRAM (MB) ↓ |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline_cris` | 1 | 23.087 | 24.456 | 43.3 | 1,587.43 | 52.72 |
+| `baseline_cris` | 4 | 38.119 | 39.634 | 104.9 | 1,677.27 | 142.56 |
+| `baseline_cris` | 8 | 64.335 | 65.357 | 124.3 | 1,775.98 | 241.27 |
+| `baseline_cris` | 16 | 125.520 | 129.029 | 127.5 | 2,010.13 | 475.42 |
+| `baseline_cris` | 32 | 243.346 | 248.192 | 131.5 | 2,460.62 | 925.91 |
+| `hybrid_pytorch_batched` | 1 | 78.512 | 81.214 | 12.7 | **1,545.34** | 53.76 |
+| `hybrid_pytorch_batched` | 4 | 77.524 | 79.565 | 51.6 | 1,595.29 | 103.71 |
+| `hybrid_pytorch_batched` | 8 | 80.208 | 82.850 | 99.7 | 1,681.04 | 189.46 |
+| `hybrid_pytorch_batched` | 16 | 85.768 | 88.333 | 186.5 | 1,849.88 | 358.30 |
+| `hybrid_pytorch_batched` | 32 | 117.112 | 119.529 | 273.2 | 2,191.59 | 700.00 |
+| `hybrid_kernel` (ours) | 1 | **21.000** | **22.978** | **47.6** | 1,545.90 | 54.31 |
+| `hybrid_kernel` (ours) | 4 | **20.328** | **21.314** | **196.8** | **1,545.90** | **54.32** |
+| `hybrid_kernel` (ours) | 8 | **20.397** | **21.352** | **392.2** | **1,545.90** | **54.32** |
+| `hybrid_kernel` (ours) | 16 | **20.478** | **22.737** | **781.3** | **1,545.91** | **54.33** |
+| `hybrid_kernel` (ours) | 32 | **21.727** | **22.527** | **1,472.8** | **1,545.93** | **54.35** |
 
-At `N=32`, `hybrid_kernel` delivers **11.20x** higher throughput (`1,472.8` vs `131.5` QPS) and **17.0x** lower activation VRAM (`54.35` vs `925.91` MB) than `baseline_cris`, keeping P50 latency nearly flat from `N=1` (`21.00 ms`) to `N=32` (`21.73 ms`). Per-module latency at `N=32`: `vision_backbone` `7.844 ms`, `shared_fpn` `2.634 ms`, `hybrid_text_encoder` `6.336 ms`, `cross_modal_decoder` `4.990 ms`, `dynamic_mask_head` `0.693 ms`.
+Relative speedup and activation VRAM savings of `hybrid_kernel` (ours) versus the two baselines:
+
+| N | QPS speedup vs `baseline_cris` | QPS speedup vs `hybrid_pytorch_batched` | ActVRAM reduction vs `baseline_cris` | ActVRAM reduction vs `hybrid_pytorch_batched` |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.10x | 3.75x | 0.97x (54.31 vs 52.72 MB) | 0.99x (54.31 vs 53.76 MB) |
+| 4 | 1.88x | 3.81x | 2.6x | 1.9x |
+| 8 | 3.16x | 3.93x | 4.4x | 3.5x |
+| 16 | 6.13x | 4.19x | 8.8x | 6.6x |
+| 32 | **11.20x** | **5.39x** | **17.0x** | **12.9x** |
+
+At `N=32`, `hybrid_kernel` delivers **11.20x** higher throughput (`1,472.8` vs `131.5` QPS), **17.0x** lower activation VRAM (`54.35` vs `925.91` MB), and **914.69 MB** lower peak VRAM (`1,545.93` vs `2,460.62` MB) than `baseline_cris`, while keeping P50 latency nearly flat from `N=1` (`21.000 ms`) to `N=32` (`21.727 ms`). Per-module latency at `N=32`: `vision_backbone` `7.844 ms`, `shared_fpn` `2.634 ms`, `hybrid_text_encoder` `6.336 ms`, `cross_modal_decoder` `4.990 ms`, `dynamic_mask_head` `0.693 ms`.
 
 <p align="center">
   <img src="Assets/t4_benchmark.png" alt="NVIDIA T4 latency, throughput, VRAM, and module breakdown across query counts" width="85%">
@@ -111,7 +133,7 @@ At `N=32`, `hybrid_kernel` delivers **11.20x** higher throughput (`1,472.8` vs `
 
 ### Training dynamics and grounding analysis
 
-- **Stage 1 distillation (`10` epochs, `568,908` phrases):** Best validation MSE+Cos loss reached `0.0699` with `0.9836` EOS cosine similarity to CLIP ViT-B/16, running `3.68x` faster standalone (`9,088.6` vs `2,470.9` QPS).
+- **Stage 1 distillation (`10` epochs, `568,908` phrases):** Best validation MSE+Cos loss reached `0.0699` with `0.9836` EOS cosine similarity to CLIP-RN50, running `3.68x` faster standalone (`9,088.6` vs `2,470.9` QPS).
 - **Stage 2 RIS training (`15` epochs, `24,407` train images):** Training loss fell from `0.8137` to `0.1880`, achieving best validation `oIoU = 68.12` (`68.1154`) at epoch 12.
 
 Isolated language-backbone object selection on identical visual crops (`scripts/bench_grounding.py`):
@@ -127,6 +149,8 @@ Isolated language-backbone object selection on identical visual crops (`scripts/
 | `refcocog/val` | `clip_original` | 63.36 | 0.798 | 64.50 | 62.35 | 1.000 | 2,470.9 |
 | `refcocog/val` | `hybrid_stage1` | 63.97 | 0.801 | 65.47 | 62.63 | 0.980 | 9,088.6 |
 | `refcocog/val` | `hybrid_stage2` | **67.75** | **0.825** | **67.77** | **67.73** | 0.764 | **10,240.5** |
+
+Compared to the `clip_original` baseline, `hybrid_stage1` improves `Sel@1` by `+0.12` to `+0.61` points while preserving `0.980–0.989` cosine similarity at `3.68x` higher throughput (`9,088.6` vs `2,470.9` QPS). After Stage 2 adaptation, `hybrid_stage2` improves `Sel@1` by **`+4.48`** (`refcoco/val`), **`+5.31`** (`refcoco+/val`), and **`+4.39`** (`refcocog/val`) points, with **`+0.027` to `+0.031`** higher `MRR` at **`4.14x`** higher throughput (`10,240.5` vs `2,470.9` QPS).
 
 End-to-end object selection vs conditional mask quality (`scripts/bench_grounding.py`):
 
@@ -166,7 +190,7 @@ All 29 CUDA-vs-PyTorch parity checks in `scripts/bench_correctness.py` passed wi
 
 - **Tight mask boundary precision:** While `Pr@0.5` reaches `67.38%–85.68%` across standard splits, `Pr@0.9` drops to `11.80%–22.91%`. Even conditioned on a correct instance hit, `Cond-Pr@0.9|hit` plateaus at `23.70%–24.93%` (`refcoco/val` `24.93%`, `refcoco+/val` `24.66%`, `refcocog/val` `23.70%`).
 - **Hard appearance-only and multi-object splits:** Accuracy degrades on `RefCOCO+ testB` (`46.81%` oIoU, `49.92%` mIoU, `11.80%` Pr@0.9) and `RefCOCOg val` (`59.34%` oIoU), where object disambiguation relies heavily on fine-grained attributes rather than location cues.
-- **CLIP embedding drift after Stage 2:** EOS cosine similarity to CLIP ViT-B/16 falls from `0.980–0.989` after Stage 1 distillation to `0.748–0.767` after Stage 2 training, reducing alignment with the frozen CLIP space in favor of in-domain segmentation.
+- **CLIP embedding drift after Stage 2:** EOS cosine similarity to CLIP-RN50 falls from `0.980–0.989` after Stage 1 distillation to `0.748–0.767` after Stage 2 training, reducing alignment with the frozen CLIP space in favor of in-domain segmentation.
 - **Vision backbone dominance at high query count:** At `N=32`, `vision_backbone` (`7.844 ms`) and `shared_fpn` (`2.634 ms`) consume `46.6%` of summed module time (`10.478` of `22.497 ms`), capping end-to-end speedups from text and decoder optimization alone.
 - **Hardware and profiling scope:** Custom CUDA wheels target `sm_75` (`Tesla T4`, `PyTorch 2.11 + CUDA 13.0`) at fixed `416x416` input / `104x104` mask resolution. Hardware counter profiling (`ncu`) was unavailable inside the cloud container (`ERR_NVGPUCTRPERM`), so performance relies on `torch.cuda.Event` timing and `max_memory_allocated`.
 - **Stage 3 calibration not yet benchmarked:** `configs/stage3_finetune.yaml` defines full-unfreeze calibration with same-class distractor suppression and EMA, but all reported metrics reflect Stage 2 checkpoints only.
