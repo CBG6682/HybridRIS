@@ -48,7 +48,7 @@
 
 ## Overview
 
-`HybridRIS` is a hardware-aware Referring Image Segmentation (RIS) model built for `sm_75` (`NVIDIA Tesla T4`, 16 GB VRAM). It removes `<PAD>` sequence compute waste and N-way visual feature duplication by packing variable-length referring expressions into 1D `THD` tensors and routing attention with dual `cu_seqlens` indices. Prebuilt wheels, Stage 1 and Stage 2 checkpoints, and filtered dataset caches are hosted on Hugging Face (`CBG6682/HybridRIS`).
+`HybridRIS` is a hardware-aware Referring Image Segmentation (RIS) model built for `sm_75` (`NVIDIA Tesla T4`, 16 GB VRAM). It removes `<PAD>` sequence compute waste and N-way visual feature duplication by packing variable-length referring expressions into 1D `THD` tensors and routing attention with dual `cu_seqlens` indices. Prebuilt wheels, Stage 1, Stage 2, and Stage 3 checkpoints, and filtered dataset caches are hosted on Hugging Face (`CBG6682/HybridRIS`).
 
 ---
 
@@ -76,11 +76,13 @@ flowchart LR
 
 ## Results
 
-All reported numbers were measured from Stage 2 checkpoints on `NVIDIA Tesla T4 (15360 MiB)` with `PyTorch 2.11 + CUDA 13.0` (`sm_75`) via [`demo.ipynb`](demo.ipynb). Figures live in [`Assets/`](Assets/readme.md).
+All reported numbers were measured from Stage 2 and Stage 3 checkpoints on `NVIDIA Tesla T4 (15360 MiB)` with `PyTorch 2.11 + CUDA 13.0` (`sm_75`) via [`demo.ipynb`](demo.ipynb). Figures live in [`Assets/`](Assets/readme.md).
 
 ### Segmentation accuracy
 
 Evaluated with `scripts/eval.py --fp16` at original image resolution after un-letterboxing.
+
+**Stage 2 (`stage2/best.pt`):**
 
 | Dataset | Split | oIoU (%) ↑ | mIoU (%) ↑ | Pr@0.5 (%) ↑ | Pr@0.7 (%) ↑ | Pr@0.9 (%) ↑ | N |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -92,6 +94,19 @@ Evaluated with `scripts/eval.py --fp16` at original image resolution after un-le
 | RefCOCO+ | `testB` | 46.81 | 49.92 | 54.59 | 39.19 | 11.80 | 4,889 |
 | RefCOCOg | `val` | 59.34 | 60.20 | 67.38 | 52.10 | 15.97 | 4,896 |
 | RefCOCOg | `test` | 60.24 | 60.83 | 68.96 | 53.78 | 16.13 | 9,602 |
+
+**Stage 3 calibration (`stage3/best.pt`, with Δ vs Stage 2):**
+
+| Dataset | Split | oIoU (%) ↑ | mIoU (%) ↑ | Pr@0.5 (%) ↑ | Pr@0.7 (%) ↑ | Pr@0.9 (%) ↑ | N |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RefCOCO | `val` | 68.11 (`-0.01`) | 69.35 (`+0.09`) | 79.88 (`+0.20`) | 65.89 (`+0.48`) | 19.68 (`-0.18`) | 10,834 |
+| RefCOCO | `testA` | **73.68** (`+0.21`) | **73.83** (`+0.24`) | **85.86** (`+0.18`) | **73.70** (`+0.55`) | **22.77** (`-0.14`) | 5,657 |
+| RefCOCO | `testB` | 60.75 (`0.00`) | 62.65 (`-0.01`) | 70.11 (`+0.04`) | 53.39 (`+0.08`) | 17.33 (`+0.20`) | 5,095 |
+| RefCOCO+ | `val` | 58.14 (`+0.10`) | 60.89 (`+0.03`) | 68.93 (`+0.03`) | 56.01 (`+0.19`) | 17.11 (`+0.12`) | 10,758 |
+| RefCOCO+ | `testA` | 65.44 (`+0.13`) | 67.93 (`+0.10`) | 78.29 (`-0.23`) | 66.40 (`+0.23`) | 20.47 (`+0.37`) | 5,726 |
+| RefCOCO+ | `testB` | 46.90 (`+0.09`) | 49.92 (`0.00`) | 55.02 (`+0.43`) | 39.58 (`+0.39`) | 12.17 (`+0.37`) | 4,889 |
+| RefCOCOg | `val` | 59.26 (`-0.08`) | 60.15 (`-0.05`) | 67.65 (`+0.27`) | 52.47 (`+0.37`) | 16.36 (`+0.39`) | 4,896 |
+| RefCOCOg | `test` | 60.15 (`-0.09`) | 60.71 (`-0.12`) | 68.78 (`-0.18`) | 53.76 (`-0.02`) | 16.13 (`0.00`) | 9,602 |
 
 ### Latency, throughput, and memory
 
@@ -135,6 +150,7 @@ At `N=32`, `hybrid_kernel` delivers **11.20x** higher throughput (`1,472.8` vs `
 
 - **Stage 1 distillation (`10` epochs, `568,908` phrases):** Best validation MSE+Cos loss reached `0.0699` with `0.9836` EOS cosine similarity to CLIP-RN50, running `3.68x` faster standalone (`9,088.6` vs `2,470.9` QPS).
 - **Stage 2 RIS training (`15` epochs, `24,407` train images):** Training loss fell from `0.8137` to `0.1880`, achieving best validation `oIoU = 68.12` (`68.1154`) at epoch 12.
+- **Stage 3 calibration (`5` epochs, full-unfreeze + same-class distractor suppression + boundary loss + EMA):** Evaluation of `stage3/best.pt` improves `InstSel@1` on all three validation splits (`+0.06` to `+0.55`), `Cond-Pr@0.7|hit` (`+0.24` to `+0.40`), `RefCOCO testA` (`+0.21` oIoU, `+0.55` Pr@0.7), and all `RefCOCO+` splits (`+0.09` to `+0.13` oIoU).
 
 Isolated language-backbone object selection on identical visual crops (`scripts/bench_grounding.py`):
 
@@ -154,11 +170,16 @@ Compared to the `clip_original` baseline, `hybrid_stage1` improves `Sel@1` by `+
 
 End-to-end object selection vs conditional mask quality (`scripts/bench_grounding.py`):
 
-| Dataset | oIoU (%) ↑ | mIoU (%) ↑ | PointAcc (%) ↑ | InstSel@1 (%) ↑ | Cond-mIoU@0.5 (%) ↑ | Cond-Pr@0.7\|hit (%) ↑ | Cond-Pr@0.9\|hit (%) ↑ |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `refcoco/val` | **68.12** | **69.26** | **88.29** | **90.54** | **81.15** | **82.09** | **24.93** |
-| `refcoco+/val` | 58.04 | 60.86 | 78.00 | 80.84 | 80.79 | 81.02 | 24.66 |
-| `refcocog/val` | 59.34 | 60.20 | 79.82 | 81.53 | 79.83 | 77.30 | 23.70 |
+| Dataset | Stage | oIoU (%) ↑ | mIoU (%) ↑ | PointAcc (%) ↑ | InstSel@1 (%) ↑ | Cond-mIoU@0.5 (%) ↑ | Cond-Pr@0.7\|hit (%) ↑ | Cond-Pr@0.9\|hit (%) ↑ |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `refcoco/val` | Stage 2 | **68.12** | 69.26 | **88.29** | 90.54 | 81.15 | 82.09 | **24.93** |
+| `refcoco/val` | Stage 3 | 68.11 | **69.35** | 88.13 | **90.60** | **81.21** | **82.49** | 24.62 |
+| `refcoco+/val` | Stage 2 | 58.04 | 60.86 | 78.00 | 80.84 | 80.79 | 81.02 | 24.66 |
+| `refcoco+/val` | Stage 3 | **58.14** | **60.89** | **78.35** | **81.22** | **80.89** | **81.26** | **24.81** |
+| `refcocog/val` | Stage 2 | **59.34** | **60.20** | 79.82 | 81.53 | 79.83 | 77.30 | 23.70 |
+| `refcocog/val` | Stage 3 | 59.26 | 60.15 | **79.88** | **82.08** | **79.87** | **77.57** | **24.18** |
+
+For isolated language-backbone selection (`bench_grounding.py --stage2-prefix stage3`), `stage3/best.pt` closely tracks Stage 2: `Sel@1 = 59.11` (`refcoco/val`), `64.72` (`refcoco+/val`), `67.73` (`refcocog/val`), `MRR = 0.769 / 0.802 / 0.824`, and `CosSim = 0.749 / 0.766 / 0.764` (`10,914.5` QPS vs `2,365.4` QPS for `clip_original` in the same run).
 
 <p align="center">
   <img src="Assets/training_curves.png" alt="Stage 1 distillation and Stage 2 segmentation training curves" width="85%">
@@ -193,13 +214,13 @@ All 29 CUDA-vs-PyTorch parity checks in `scripts/bench_correctness.py` passed wi
 - **CLIP embedding drift after Stage 2:** EOS cosine similarity to CLIP-RN50 falls from `0.980–0.989` after Stage 1 distillation to `0.748–0.767` after Stage 2 training, reducing alignment with the frozen CLIP space in favor of in-domain segmentation.
 - **Vision backbone dominance at high query count:** At `N=32`, `vision_backbone` (`7.844 ms`) and `shared_fpn` (`2.634 ms`) consume `46.6%` of summed module time (`10.478` of `22.497 ms`), capping end-to-end speedups from text and decoder optimization alone.
 - **Hardware and profiling scope:** Custom CUDA wheels target `sm_75` (`Tesla T4`, `PyTorch 2.11 + CUDA 13.0`) at fixed `416x416` input / `104x104` mask resolution. Hardware counter profiling (`ncu`) was unavailable inside the cloud container (`ERR_NVGPUCTRPERM`), so performance relies on `torch.cuda.Event` timing and `max_memory_allocated`.
-- **Stage 3 calibration not yet benchmarked:** `configs/stage3_finetune.yaml` defines full-unfreeze calibration with same-class distractor suppression and EMA, but all reported metrics reflect Stage 2 checkpoints only.
+- **Marginal Stage 3 calibration gains:** Full-unfreeze calibration (`configs/stage3_finetune.yaml`) improves `InstSel@1` (`+0.06` to `+0.55`), `Cond-Pr@0.7|hit` (`+0.24` to `+0.40`), `RefCOCO testA` (`+0.21` oIoU), and all `RefCOCO+` splits (`+0.09` to `+0.13` oIoU), while `RefCOCOg` `oIoU` dips slightly (`-0.08` val, `-0.09` test) despite higher `Pr@0.9` (`+0.39` val).
 
 ---
 
 ## Future directions
 
-- **Run and evaluate Stage 3 calibration:** Execute `configs/stage3_finetune.yaml` and measure whether distractor suppression, boundary loss, and EMA improve `InstSel@1`, `RefCOCO+ testB`, and `RefCOCOg`.
+- **Tune Stage 3 calibration for `RefCOCOg`:** Rebalance distractor suppression, boundary loss, and EMA decay so gains in `InstSel@1` and `Pr@0.7/0.9` translate into higher `oIoU` on longer, descriptive referring expressions (`RefCOCOg val/test`).
 - **Improve high-IoU mask boundaries:** Investigate higher mask head spatial resolution beyond `104x104` and stronger boundary supervision to raise `Pr@0.9` and `Cond-Pr@0.9|hit`.
 - **Constrain Stage 2 CLIP drift:** Regularize the text encoder toward the Stage 1 representation (`0.980–0.989` cosine similarity) to preserve open-vocabulary grounding alongside RIS accuracy.
 - **Broaden kernel profiling and GPU targets:** Capture `ncu` hardware counters outside restricted containers and build/verify CUDA wheels across newer compute capabilities beyond `sm_75`.
