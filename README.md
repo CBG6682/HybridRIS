@@ -25,9 +25,9 @@
 
 <div align="center">
 
-| **68.12** | **11.20x** | **17.0x** | **21.73 ms** |
+| **68.85** | **11.85x** | **17.1x** | **22.23 ms** |
 |:---:|:---:|:---:|:---:|
-| RefCOCO val oIoU (FP16) | Throughput speedup at N=32 | Lower activation VRAM (N=32) | P50 latency at N=32 |
+| RefCOCO val oIoU (S3, FP16) | Throughput speedup at N=32 | Lower activation VRAM (N=32) | P50 latency at N=32 |
 
 </div>
 
@@ -80,67 +80,44 @@ All reported numbers were measured from Stage 2 and Stage 3 checkpoints on `NVID
 
 ### Segmentation accuracy
 
-Evaluated with `scripts/eval.py --fp16` at original image resolution after un-letterboxing.
+Evaluated with `scripts/eval.py --fp16` at original image resolution after un-letterboxing. The table below compares `stage2/best.pt` (`epoch 34/50`) and `stage3/best.pt` (`epoch 4/10`, EMA `0.997`) side by side across all eight splits, with `Δ = Stage 3 − Stage 2`.
 
-**Stage 2 (`stage2/best.pt`):**
+| Dataset | Split | S2 oIoU (%) ↑ | S3 oIoU (%) ↑ | Δ oIoU | S2 mIoU (%) ↑ | S3 mIoU (%) ↑ | S2 Pr@0.5 (%) ↑ | S3 Pr@0.5 (%) ↑ | S2 Pr@0.7 (%) ↑ | S3 Pr@0.7 (%) ↑ | S2 Pr@0.9 (%) ↑ | S3 Pr@0.9 (%) ↑ | N |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| RefCOCO | `val` | 68.82 | **68.85** | `+0.03` | 69.98 | **70.14** | **80.75** | 80.58 | 67.70 | **67.81** | 22.06 | **22.37** | 10,834 |
+| RefCOCO | `testA` | **74.09** | 74.08 | `-0.01` | 74.39 | **74.51** | **86.62** | 86.48 | 75.27 | **75.82** | 24.04 | **24.16** | 5,657 |
+| RefCOCO | `testB` | 61.65 | **61.91** | `+0.26` | 62.95 | **63.46** | 70.56 | **71.23** | 55.13 | **55.21** | 19.21 | **19.67** | 5,095 |
+| RefCOCO+ | `val` | 58.57 | **58.78** | `+0.21` | 61.36 | **61.65** | 69.67 | **70.25** | 58.14 | **58.66** | 19.09 | **19.26** | 10,758 |
+| RefCOCO+ | `testA` | **66.39** | 66.22 | `-0.17` | 68.55 | **68.70** | **79.60** | 79.24 | 67.95 | **68.46** | 21.88 | **22.27** | 5,726 |
+| RefCOCO+ | `testB` | 47.29 | **47.68** | `+0.39` | 50.15 | **50.76** | 54.84 | **55.80** | 40.83 | **41.91** | 13.46 | **14.11** | 4,889 |
+| RefCOCOg | `val` | 59.15 | **59.54** | `+0.39` | 60.53 | **60.84** | 68.50 | **68.97** | **54.43** | **54.43** | 17.22 | **17.83** | 4,896 |
+| RefCOCOg | `test` | 59.93 | **60.18** | `+0.25` | 60.50 | **60.80** | 68.83 | **68.95** | 54.69 | **54.94** | 17.10 | **17.41** | 9,602 |
 
-| Dataset | Split | oIoU (%) ↑ | mIoU (%) ↑ | Pr@0.5 (%) ↑ | Pr@0.7 (%) ↑ | Pr@0.9 (%) ↑ | N |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| RefCOCO | `val` | 68.12 | 69.26 | 79.68 | 65.41 | 19.86 | 10,834 |
-| RefCOCO | `testA` | **73.47** | **73.59** | **85.68** | **73.15** | **22.91** | 5,657 |
-| RefCOCO | `testB` | 60.75 | 62.66 | 70.07 | 53.31 | 17.13 | 5,095 |
-| RefCOCO+ | `val` | 58.04 | 60.86 | 68.90 | 55.82 | 16.99 | 10,758 |
-| RefCOCO+ | `testA` | 65.31 | 67.83 | 78.52 | 66.17 | 20.10 | 5,726 |
-| RefCOCO+ | `testB` | 46.81 | 49.92 | 54.59 | 39.19 | 11.80 | 4,889 |
-| RefCOCOg | `val` | 59.34 | 60.20 | 67.38 | 52.10 | 15.97 | 4,896 |
-| RefCOCOg | `test` | 60.24 | 60.83 | 68.96 | 53.78 | 16.13 | 9,602 |
-
-**Stage 3 calibration (`stage3/best.pt`, with Δ vs Stage 2):**
-
-| Dataset | Split | oIoU (%) ↑ | mIoU (%) ↑ | Pr@0.5 (%) ↑ | Pr@0.7 (%) ↑ | Pr@0.9 (%) ↑ | N |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| RefCOCO | `val` | 68.11 (`-0.01`) | 69.35 (`+0.09`) | 79.88 (`+0.20`) | 65.89 (`+0.48`) | 19.68 (`-0.18`) | 10,834 |
-| RefCOCO | `testA` | **73.68** (`+0.21`) | **73.83** (`+0.24`) | **85.86** (`+0.18`) | **73.70** (`+0.55`) | **22.77** (`-0.14`) | 5,657 |
-| RefCOCO | `testB` | 60.75 (`0.00`) | 62.65 (`-0.01`) | 70.11 (`+0.04`) | 53.39 (`+0.08`) | 17.33 (`+0.20`) | 5,095 |
-| RefCOCO+ | `val` | 58.14 (`+0.10`) | 60.89 (`+0.03`) | 68.93 (`+0.03`) | 56.01 (`+0.19`) | 17.11 (`+0.12`) | 10,758 |
-| RefCOCO+ | `testA` | 65.44 (`+0.13`) | 67.93 (`+0.10`) | 78.29 (`-0.23`) | 66.40 (`+0.23`) | 20.47 (`+0.37`) | 5,726 |
-| RefCOCO+ | `testB` | 46.90 (`+0.09`) | 49.92 (`0.00`) | 55.02 (`+0.43`) | 39.58 (`+0.39`) | 12.17 (`+0.37`) | 4,889 |
-| RefCOCOg | `val` | 59.26 (`-0.08`) | 60.15 (`-0.05`) | 67.65 (`+0.27`) | 52.47 (`+0.37`) | 16.36 (`+0.39`) | 4,896 |
-| RefCOCOg | `test` | 60.15 (`-0.09`) | 60.71 (`-0.12`) | 68.78 (`-0.18`) | 53.76 (`-0.02`) | 16.13 (`0.00`) | 9,602 |
+Compared with the previous shorter schedule (`Stage 1=10`, `Stage 2=15`, `Stage 3=5` epochs), the updated `stage3/best.pt` improves `oIoU` on all eight splits (`+0.03` to `+1.16` vs previous Stage 3) and raises `Pr@0.9` by `+1.28` to `+2.69` points. Within the new run, Stage 3 calibration improves `oIoU` on 6 of 8 splits (including `RefCOCOg val +0.39` and `RefCOCO+ testB +0.39`), with minor regressions on `RefCOCO testA` (`-0.01`) and `RefCOCO+ testA` (`-0.17`).
 
 ### Latency, throughput, and memory
 
-Measured with `scripts/bench_perf.py --query-counts 1 4 8 16 32` comparing `hybrid_kernel` (ours) against the `baseline_cris` and `hybrid_pytorch_batched` baselines across query counts `N` per image.
+Measured with `scripts/bench_perf.py --query-counts 1 4 8 16 32` comparing `hybrid_kernel` (ours) side by side against `baseline_cris` and `hybrid_pytorch_batched` across query counts `N` per image.
 
-| Model | N | P50 (ms) ↓ | P95 (ms) ↓ | QPS ↑ | Peak VRAM (MB) ↓ | ActVRAM (MB) ↓ |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `baseline_cris` | 1 | 23.087 | 24.456 | 43.3 | 1,587.43 | 52.72 |
-| `baseline_cris` | 4 | 38.119 | 39.634 | 104.9 | 1,677.27 | 142.56 |
-| `baseline_cris` | 8 | 64.335 | 65.357 | 124.3 | 1,775.98 | 241.27 |
-| `baseline_cris` | 16 | 125.520 | 129.029 | 127.5 | 2,010.13 | 475.42 |
-| `baseline_cris` | 32 | 243.346 | 248.192 | 131.5 | 2,460.62 | 925.91 |
-| `hybrid_pytorch_batched` | 1 | 78.512 | 81.214 | 12.7 | **1,545.34** | 53.76 |
-| `hybrid_pytorch_batched` | 4 | 77.524 | 79.565 | 51.6 | 1,595.29 | 103.71 |
-| `hybrid_pytorch_batched` | 8 | 80.208 | 82.850 | 99.7 | 1,681.04 | 189.46 |
-| `hybrid_pytorch_batched` | 16 | 85.768 | 88.333 | 186.5 | 1,849.88 | 358.30 |
-| `hybrid_pytorch_batched` | 32 | 117.112 | 119.529 | 273.2 | 2,191.59 | 700.00 |
-| `hybrid_kernel` (ours) | 1 | **21.000** | **22.978** | **47.6** | 1,545.90 | 54.31 |
-| `hybrid_kernel` (ours) | 4 | **20.328** | **21.314** | **196.8** | **1,545.90** | **54.32** |
-| `hybrid_kernel` (ours) | 8 | **20.397** | **21.352** | **392.2** | **1,545.90** | **54.32** |
-| `hybrid_kernel` (ours) | 16 | **20.478** | **22.737** | **781.3** | **1,545.91** | **54.33** |
-| `hybrid_kernel` (ours) | 32 | **21.727** | **22.527** | **1,472.8** | **1,545.93** | **54.35** |
+| N | `hybrid_kernel` P50 (ms) ↓ | `baseline_cris` P50 (ms) ↓ | `hybrid_pytorch` P50 (ms) ↓ | `hybrid_kernel` QPS ↑ | `baseline_cris` QPS ↑ | `hybrid_pytorch` QPS ↑ | QPS vs `baseline_cris` | QPS vs `hybrid_pytorch` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | **19.881** | 22.956 | 77.178 | **50.3** | 43.6 | 13.0 | **1.15x** | **3.87x** |
+| 4 | **19.910** | 38.402 | 77.271 | **200.9** | 104.2 | 51.8 | **1.93x** | **3.88x** |
+| 8 | **19.989** | 65.479 | 79.025 | **400.2** | 122.2 | 101.2 | **3.27x** | **3.95x** |
+| 16 | **20.296** | 128.350 | 85.642 | **788.4** | 124.7 | 186.8 | **6.32x** | **4.22x** |
+| 32 | **22.228** | 263.392 | 121.102 | **1,439.6** | 121.5 | 264.2 | **11.85x** | **5.45x** |
 
-Relative speedup and activation VRAM savings of `hybrid_kernel` (ours) versus the two baselines:
+Side-by-side memory footprint and P95 tail latency (`hybrid_kernel` vs baselines):
 
-| N | QPS speedup vs `baseline_cris` | QPS speedup vs `hybrid_pytorch_batched` | ActVRAM reduction vs `baseline_cris` | ActVRAM reduction vs `hybrid_pytorch_batched` |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 1.10x | 3.75x | 0.97x (54.31 vs 52.72 MB) | 0.99x (54.31 vs 53.76 MB) |
-| 4 | 1.88x | 3.81x | 2.6x | 1.9x |
-| 8 | 3.16x | 3.93x | 4.4x | 3.5x |
-| 16 | 6.13x | 4.19x | 8.8x | 6.6x |
-| 32 | **11.20x** | **5.39x** | **17.0x** | **12.9x** |
+| N | `hybrid_kernel` P95 (ms) ↓ | `baseline_cris` P95 (ms) ↓ | `hybrid_pytorch` P95 (ms) ↓ | `hybrid_kernel` PeakVRAM (MB) ↓ | `baseline_cris` PeakVRAM (MB) ↓ | `hybrid_pytorch` PeakVRAM (MB) ↓ | `hybrid_kernel` ActVRAM (MB) ↓ | `baseline_cris` ActVRAM (MB) ↓ | `hybrid_pytorch` ActVRAM (MB) ↓ | ActVRAM vs `baseline_cris` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | **20.624** | 24.055 | 80.259 | **258.38** | 303.75 | 259.01 | 53.99 | **51.52** | 54.62 | 0.95x (`+2.47 MB`) |
+| 4 | **20.702** | 39.246 | 79.660 | **258.38** | 394.48 | 308.99 | **53.99** | 142.25 | 104.61 | **2.63x** |
+| 8 | **20.551** | 67.394 | 81.759 | **258.38** | 493.32 | 393.87 | **53.99** | 241.10 | 189.48 | **4.47x** |
+| 16 | **21.720** | 133.404 | 89.705 | **258.39** | 726.45 | 563.58 | **54.00** | 474.22 | 359.19 | **8.78x** |
+| 32 | **26.684** | 265.841 | 123.582 | **258.41** | 1,178.22 | 905.15 | **54.02** | 925.99 | 700.76 | **17.14x** |
 
-At `N=32`, `hybrid_kernel` delivers **11.20x** higher throughput (`1,472.8` vs `131.5` QPS), **17.0x** lower activation VRAM (`54.35` vs `925.91` MB), and **914.69 MB** lower peak VRAM (`1,545.93` vs `2,460.62` MB) than `baseline_cris`, while keeping P50 latency nearly flat from `N=1` (`21.000 ms`) to `N=32` (`21.727 ms`). Per-module latency at `N=32`: `vision_backbone` `7.844 ms`, `shared_fpn` `2.634 ms`, `hybrid_text_encoder` `6.336 ms`, `cross_modal_decoder` `4.990 ms`, `dynamic_mask_head` `0.693 ms`.
+At `N=32`, `hybrid_kernel` delivers **11.85x** higher throughput (`1,439.6` vs `121.5` QPS), **17.14x** lower activation VRAM (`54.02` vs `925.99` MB), and **919.81 MB** lower peak VRAM (`258.41` vs `1,178.22` MB) than `baseline_cris`, while keeping P50 latency nearly flat from `N=1` (`19.881 ms`) to `N=32` (`22.228 ms`). At `N=1`, `hybrid_kernel` still uses `+2.47 MB` more `ActVRAM` than `baseline_cris` (`53.99` vs `51.52` MB) due to fixed kernel/workspace buffers. Per-module latency at `N=32`: `vision_backbone` `7.872 ms`, `shared_fpn` `2.838 ms`, `hybrid_text_encoder` `6.536 ms`, `cross_modal_decoder` `4.766 ms`, `dynamic_mask_head` `0.668 ms`.
 
 <p align="center">
   <img src="Assets/t4_benchmark.png" alt="NVIDIA T4 latency, throughput, VRAM, and module breakdown across query counts" width="85%">
@@ -148,38 +125,39 @@ At `N=32`, `hybrid_kernel` delivers **11.20x** higher throughput (`1,472.8` vs `
 
 ### Training dynamics and grounding analysis
 
-- **Stage 1 distillation (`10` epochs, `568,908` phrases):** Best validation MSE+Cos loss reached `0.0699` with `0.9836` EOS cosine similarity to CLIP-RN50, running `3.68x` faster standalone (`9,088.6` vs `2,470.9` QPS).
-- **Stage 2 RIS training (`15` epochs, `24,407` train images):** Training loss fell from `0.8137` to `0.1880`, achieving best validation `oIoU = 68.12` (`68.1154`) at epoch 12.
-- **Stage 3 calibration (`5` epochs, full-unfreeze + same-class distractor suppression + boundary loss + EMA):** Evaluation of `stage3/best.pt` improves `InstSel@1` on all three validation splits (`+0.06` to `+0.55`), `Cond-Pr@0.7|hit` (`+0.24` to `+0.40`), `RefCOCO testA` (`+0.21` oIoU, `+0.55` Pr@0.7), and all `RefCOCO+` splits (`+0.09` to `+0.13` oIoU).
+- **Stage 1 distillation (`20` epochs, `568,908` phrases):** Best validation MSE+Cos loss reached `0.0644` at epoch 20 with `0.9870` EOS cosine similarity to CLIP-RN50 (up from `0.0699` / `0.9836` at 10 epochs).
+- **Stage 2 RIS training (`50` epochs, `24,407` train images):** Training loss fell from `0.8742` to `0.0705`, peaking on `refcoco/val` at epoch 34 with `oIoU = 68.82` (`68.8206`, up `+0.70` from the 15-epoch run). Validation drifted gently downward after epoch 34 (`68.29` at epoch 50) as training loss continued falling.
+- **Stage 3 calibration (`10` epochs, full-unfreeze from `stage2/best.pt` + distractor suppression + boundary loss + EMA `0.997`):** Best mean validation `oIoU` across the three splits reached `62.39` (`62.3907`) at epoch 4 (vs `62.18` pre-calibration baseline), improving `RefCOCO val` (`68.82 → 68.85`), `RefCOCO+ val` (`58.57 → 58.78`), and `RefCOCOg val` (`59.14 → 59.54`). Raw weights dipped briefly at epoch 1 (`61.68`) before recovering to `62.33` at epoch 10, while EMA stabilized convergence.
 
-Isolated language-backbone object selection on identical visual crops (`scripts/bench_grounding.py`):
+Isolated language-backbone object selection on identical visual crops (`scripts/bench_grounding.py`, with `Δ` vs `clip_original` baseline):
 
-| Dataset | Language backbone | Sel@1 (%) ↑ | MRR ↑ | Short (%) ↑ | Long (%) ↑ | CLIP CosSim | Standalone QPS ↑ |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `refcoco/val` | `clip_original` | 54.71 | 0.742 | 55.02 | 48.28 | 1.000 | 2,470.9 |
-| `refcoco/val` | `hybrid_stage1` | 55.27 | 0.745 | 55.54 | 49.90 | 0.989 | 9,088.6 |
-| `refcoco/val` | `hybrid_stage2` | **59.19** | **0.770** | **59.48** | **53.33** | 0.748 | **10,240.5** |
-| `refcoco+/val` | `clip_original` | 59.38 | 0.771 | 60.03 | 45.47 | 1.000 | 2,470.9 |
-| `refcoco+/val` | `hybrid_stage1` | 59.50 | 0.771 | 60.08 | 46.98 | 0.985 | 9,088.6 |
-| `refcoco+/val` | `hybrid_stage2` | **64.69** | **0.802** | **65.32** | **51.08** | 0.767 | **10,240.5** |
-| `refcocog/val` | `clip_original` | 63.36 | 0.798 | 64.50 | 62.35 | 1.000 | 2,470.9 |
-| `refcocog/val` | `hybrid_stage1` | 63.97 | 0.801 | 65.47 | 62.63 | 0.980 | 9,088.6 |
-| `refcocog/val` | `hybrid_stage2` | **67.75** | **0.825** | **67.77** | **67.73** | 0.764 | **10,240.5** |
+| Dataset | Language backbone | Sel@1 (%) ↑ | Δ Sel@1 | MRR ↑ | Short (%) ↑ | Long (%) ↑ | CLIP CosSim | Standalone QPS ↑ |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `refcoco/val` | `clip_original` | 54.71 | `0.00` | 0.742 | 55.02 | 48.28 | **1.000** | 2,198.6 |
+| `refcoco/val` | `hybrid_stage1` | 55.00 | `+0.29` | 0.744 | 55.27 | 49.49 | 0.990 | 9,413.5 |
+| `refcoco/val` | `hybrid_stage2` | 59.33 | `+4.62` | 0.770 | 59.67 | **52.53** | 0.733 | 10,791.1 |
+| `refcoco/val` | `hybrid_stage3` | **59.39** | **`+4.68`** | **0.771** | **59.72** | **52.53** | 0.730 | **11,026.6** |
+| `refcoco+/val` | `clip_original` | 59.38 | `0.00` | 0.771 | 60.03 | 45.47 | **1.000** | 2,198.6 |
+| `refcoco+/val` | `hybrid_stage1` | 59.50 | `+0.12` | 0.772 | 60.08 | 46.98 | 0.986 | 9,413.5 |
+| `refcoco+/val` | `hybrid_stage2` | **64.60** | **`+5.22`** | **0.801** | **65.26** | **50.43** | 0.749 | 10,791.1 |
+| `refcoco+/val` | `hybrid_stage3` | 64.46 | `+5.08` | **0.801** | 65.14 | 49.78 | 0.749 | **11,026.6** |
+| `refcocog/val` | `clip_original` | 63.36 | `0.00` | 0.798 | 64.50 | 62.35 | **1.000** | 2,198.6 |
+| `refcocog/val` | `hybrid_stage1` | 63.61 | `+0.25` | 0.800 | 65.15 | 62.25 | 0.982 | 9,413.5 |
+| `refcocog/val` | `hybrid_stage2` | 68.16 | `+4.80` | **0.826** | 68.69 | 67.68 | 0.732 | 10,791.1 |
+| `refcocog/val` | `hybrid_stage3` | **68.23** | **`+4.87`** | **0.826** | **68.79** | **67.73** | 0.731 | **11,026.6** |
 
-Compared to the `clip_original` baseline, `hybrid_stage1` improves `Sel@1` by `+0.12` to `+0.61` points while preserving `0.980–0.989` cosine similarity at `3.68x` higher throughput (`9,088.6` vs `2,470.9` QPS). After Stage 2 adaptation, `hybrid_stage2` improves `Sel@1` by **`+4.48`** (`refcoco/val`), **`+5.31`** (`refcoco+/val`), and **`+4.39`** (`refcocog/val`) points, with **`+0.027` to `+0.031`** higher `MRR` at **`4.14x`** higher throughput (`10,240.5` vs `2,470.9` QPS).
+Compared to `clip_original`, `hybrid_stage1` preserves `0.982–0.990` cosine similarity while improving `Sel@1` on all three splits (`+0.12` to `+0.29`, with a minor `-0.10` dip on `refcocog/val` long phrases) at `4.28x` throughput (`9,413.5` vs `2,198.6` QPS). After Stage 2/3 adaptation, `Sel@1` exceeds `clip_original` by **`+4.62` to `+5.22`** points at `4.69x–4.91x` throughput (`11,026.6` vs `2,350.7` QPS in the Stage 3 run), trading off alignment with the frozen CLIP space (`CosSim 0.730–0.749`).
 
-End-to-end object selection vs conditional mask quality (`scripts/bench_grounding.py`):
+End-to-end object selection vs conditional mask quality (`scripts/bench_grounding.py`, Stage 2 vs Stage 3 side by side):
 
 | Dataset | Stage | oIoU (%) ↑ | mIoU (%) ↑ | PointAcc (%) ↑ | InstSel@1 (%) ↑ | Cond-mIoU@0.5 (%) ↑ | Cond-Pr@0.7\|hit (%) ↑ | Cond-Pr@0.9\|hit (%) ↑ |
 | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `refcoco/val` | Stage 2 | **68.12** | 69.26 | **88.29** | 90.54 | 81.15 | 82.09 | **24.93** |
-| `refcoco/val` | Stage 3 | 68.11 | **69.35** | 88.13 | **90.60** | **81.21** | **82.49** | 24.62 |
-| `refcoco+/val` | Stage 2 | 58.04 | 60.86 | 78.00 | 80.84 | 80.79 | 81.02 | 24.66 |
-| `refcoco+/val` | Stage 3 | **58.14** | **60.89** | **78.35** | **81.22** | **80.89** | **81.26** | **24.81** |
-| `refcocog/val` | Stage 2 | **59.34** | **60.20** | 79.82 | 81.53 | 79.83 | 77.30 | 23.70 |
-| `refcocog/val` | Stage 3 | 59.26 | 60.15 | **79.88** | **82.08** | **79.87** | **77.57** | **24.18** |
-
-For isolated language-backbone selection (`bench_grounding.py --stage2-prefix stage3`), `stage3/best.pt` closely tracks Stage 2: `Sel@1 = 59.11` (`refcoco/val`), `64.72` (`refcoco+/val`), `67.73` (`refcocog/val`), `MRR = 0.769 / 0.802 / 0.824`, and `CosSim = 0.749 / 0.766 / 0.764` (`10,914.5` QPS vs `2,365.4` QPS for `clip_original` in the same run).
+| `refcoco/val` | Stage 2 | 68.82 | 69.98 | 88.57 | 90.54 | 81.87 | 83.85 | 27.31 |
+| `refcoco/val` | Stage 3 | **68.85** | **70.14** | **88.74** | **90.95** | **82.03** | **84.16** | **27.78** |
+| `refcoco+/val` | Stage 2 | 58.57 | 61.36 | 78.43 | 80.81 | **81.79** | 83.47 | 27.39 |
+| `refcoco+/val` | Stage 3 | **58.78** | **61.65** | **78.62** | **81.30** | 81.76 | **83.50** | **27.40** |
+| `refcocog/val` | Stage 2 | 59.15 | 60.53 | 79.23 | 81.58 | 80.51 | **79.46** | 25.13 |
+| `refcocog/val` | Stage 3 | **59.54** | **60.84** | **79.96** | **81.81** | **80.56** | 78.92 | **25.85** |
 
 <p align="center">
   <img src="Assets/training_curves.png" alt="Stage 1 distillation and Stage 2 segmentation training curves" width="85%">
@@ -209,20 +187,21 @@ All 29 CUDA-vs-PyTorch parity checks in `scripts/bench_correctness.py` passed wi
 
 ## Limitations
 
-- **Tight mask boundary precision:** While `Pr@0.5` reaches `67.38%–85.68%` across standard splits, `Pr@0.9` drops to `11.80%–22.91%`. Even conditioned on a correct instance hit, `Cond-Pr@0.9|hit` plateaus at `23.70%–24.93%` (`refcoco/val` `24.93%`, `refcoco+/val` `24.66%`, `refcocog/val` `23.70%`).
-- **Hard appearance-only and multi-object splits:** Accuracy degrades on `RefCOCO+ testB` (`46.81%` oIoU, `49.92%` mIoU, `11.80%` Pr@0.9) and `RefCOCOg val` (`59.34%` oIoU), where object disambiguation relies heavily on fine-grained attributes rather than location cues.
-- **CLIP embedding drift after Stage 2:** EOS cosine similarity to CLIP-RN50 falls from `0.980–0.989` after Stage 1 distillation to `0.748–0.767` after Stage 2 training, reducing alignment with the frozen CLIP space in favor of in-domain segmentation.
-- **Vision backbone dominance at high query count:** At `N=32`, `vision_backbone` (`7.844 ms`) and `shared_fpn` (`2.634 ms`) consume `46.6%` of summed module time (`10.478` of `22.497 ms`), capping end-to-end speedups from text and decoder optimization alone.
+- **Tight mask boundary precision:** While Stage 3 `Pr@0.5` reaches `55.80%–86.48%` across standard splits, `Pr@0.9` remains at `14.11%–24.16%`. Even conditioned on a correct instance hit, `Cond-Pr@0.9|hit` reaches `25.85%–27.78%` (`refcoco/val` `27.78%`, `refcoco+/val` `27.40%`, `refcocog/val` `25.85%`).
+- **Hard appearance-only and multi-object splits:** Accuracy remains lowest on `RefCOCO+ testB` (`47.68%` oIoU, `50.76%` mIoU, `14.11%` Pr@0.9) and `RefCOCOg val` (`59.54%` oIoU), where object disambiguation relies heavily on fine-grained attributes rather than location cues.
+- **CLIP embedding drift after Stage 2/3:** EOS cosine similarity to CLIP-RN50 drops from `0.982–0.990` after Stage 1 distillation to `0.730–0.749` after Stage 2/3 training, trading open-vocabulary alignment for in-domain segmentation.
+- **Vision backbone dominance at high query count:** At `N=32`, `vision_backbone` (`7.872 ms`) and `shared_fpn` (`2.838 ms`) consume `47.2%` of summed module time (`10.710` of `22.680 ms`), capping end-to-end speedups from text and decoder optimization alone.
+- **Single-query activation overhead:** At `N=1`, `hybrid_kernel` uses `+2.47 MB` more `ActVRAM` than `baseline_cris` (`53.99` vs `51.52` MB) due to fixed kernel buffers before zero-copy sharing pays off at `N>=4`.
+- **Stage 2 overfitting and Stage 3 initial dip:** Stage 2 validation peaks at epoch 34/50 (`68.82` → `68.29` at epoch 50). In Stage 3, raw weights dip briefly at epoch 1 (`61.68` vs `62.18` baseline) under the initial boundary loss before EMA stabilizes the best checkpoint at epoch 4 (`62.39`).
 - **Hardware and profiling scope:** Custom CUDA wheels target `sm_75` (`Tesla T4`, `PyTorch 2.11 + CUDA 13.0`) at fixed `416x416` input / `104x104` mask resolution. Hardware counter profiling (`ncu`) was unavailable inside the cloud container (`ERR_NVGPUCTRPERM`), so performance relies on `torch.cuda.Event` timing and `max_memory_allocated`.
-- **Marginal Stage 3 calibration gains:** Full-unfreeze calibration (`configs/stage3_finetune.yaml`) improves `InstSel@1` (`+0.06` to `+0.55`), `Cond-Pr@0.7|hit` (`+0.24` to `+0.40`), `RefCOCO testA` (`+0.21` oIoU), and all `RefCOCO+` splits (`+0.09` to `+0.13` oIoU), while `RefCOCOg` `oIoU` dips slightly (`-0.08` val, `-0.09` test) despite higher `Pr@0.9` (`+0.39` val).
 
 ---
 
 ## Future directions
 
-- **Tune Stage 3 calibration for `RefCOCOg`:** Rebalance distractor suppression, boundary loss, and EMA decay so gains in `InstSel@1` and `Pr@0.7/0.9` translate into higher `oIoU` on longer, descriptive referring expressions (`RefCOCOg val/test`).
-- **Improve high-IoU mask boundaries:** Investigate higher mask head spatial resolution beyond `104x104` and stronger boundary supervision to raise `Pr@0.9` and `Cond-Pr@0.9|hit`.
-- **Constrain Stage 2 CLIP drift:** Regularize the text encoder toward the Stage 1 representation (`0.980–0.989` cosine similarity) to preserve open-vocabulary grounding alongside RIS accuracy.
+- **Improve high-IoU mask boundaries:** Investigate higher mask head spatial resolution beyond `104x104` and tuned boundary loss weighting to push `Pr@0.9` and `Cond-Pr@0.9|hit` past `30%`.
+- **Constrain Stage 2/3 CLIP drift:** Regularize the text encoder toward the Stage 1 representation (`0.982–0.990` cosine similarity) to preserve open-vocabulary grounding alongside RIS accuracy.
+- **Streamline training schedule:** Cap Stage 2 around `35–40` epochs and shorten Stage 3 to `6` epochs with lower initial `lambda_boundary` to avoid late overfitting and the epoch-1 raw dip.
 - **Broaden kernel profiling and GPU targets:** Capture `ncu` hardware counters outside restricted containers and build/verify CUDA wheels across newer compute capabilities beyond `sm_75`.
 
 ---
