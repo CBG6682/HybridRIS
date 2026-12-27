@@ -9,7 +9,7 @@ hf:
   stage_prefix: "stage3"
   stage1_prefix: null
   init_from_prefix: "stage2"
-  init_from_filename: "last.pt"
+  init_from_filename: "best.pt"
 
 data:
   data_dir: null  # Auto-resolves (/tmp/hybridris_data on Kaggle, /content/hybridris_data on Colab)
@@ -64,7 +64,7 @@ loss:
   temperature: 0.07
 
 train:
-  epochs: 15
+  epochs: 10
   vision_early_lr: 2.0e-6
   backbone_lr: 5.0e-6
   text_lr: 5.0e-6
