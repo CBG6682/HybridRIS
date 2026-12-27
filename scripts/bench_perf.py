@@ -399,7 +399,7 @@ def run_perf_benchmark(
                 device=dev,
             )
 
-            def _step():
+            def _step(model=model):
                 if m_name == "baseline_cris":
                     return model(
                         images=batch["images"],
